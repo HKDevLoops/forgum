@@ -20,14 +20,6 @@ fn binary_path() -> std::path::PathBuf {
         "forgum"
     };
     p.push(name);
-    if !p.exists() {
-        p.pop();
-        p.push(if cfg!(windows) {
-            "forgum-engine.exe"
-        } else {
-            "forgum-engine"
-        });
-    }
     p
 }
 
@@ -178,27 +170,27 @@ fn bare_engine_renders_thought_bubble_and_cow_when_piped() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
-        .expect("spawn forgum-engine");
+        .expect("spawn forgum");
 
-    assert!(output.status.success(), "bare forgum-engine must exit 0");
+    assert!(output.status.success(), "bare forgum must exit 0");
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     // Verify thought bubble parentheses exist
     assert!(
         stdout.contains('(') && stdout.contains(')'),
-        "Default forgum-engine must render a thought bubble with parentheses: {stdout}"
+        "Default forgum must render a thought bubble with parentheses: {stdout}"
     );
 
     // Verify cow mascot exists
     assert!(
         stdout.contains("^__^"),
-        "Default forgum-engine must render cow mascot ^__^: {stdout}"
+        "Default forgum must render cow mascot ^__^: {stdout}"
     );
 
     // Verify thought connection circles 'o' exist
     assert!(
         stdout.contains(" o ") || stdout.contains("o  ") || stdout.contains("  o"),
-        "Default forgum-engine must render thought stem circles 'o': {stdout}"
+        "Default forgum must render thought stem circles 'o': {stdout}"
     );
 }
 
@@ -223,7 +215,7 @@ fn think_subcommand_renders_thought_bubble_with_custom_text() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
-        .expect("spawn forgum-engine think");
+        .expect("spawn forgum think");
 
     assert!(output.status.success(), "think subcommand must exit 0");
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -266,7 +258,7 @@ fn render_with_text_renders_speech_bubble() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
-        .expect("spawn forgum-engine render --text");
+        .expect("spawn forgum render --text");
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);

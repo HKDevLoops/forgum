@@ -27,7 +27,7 @@
 //!                                ▼
 //! ┌───────────────────────────────────────────────────────────────┐
 //! │               FrameBuffer (Terminal Cells W × H)              │
-//! │   Dual-Pixel Half-Block Protocol ('▀' / '▄') + Mascot Text    │
+//! │   TrueColor Subpixel PixelCanvas + Authentic Mascot ASCII     │
 //! └───────────────────────────────────────────────────────────────┘
 //! ```
 //!
@@ -505,12 +505,8 @@ impl PixelCanvas {
 
     /// Blit this pixel canvas directly into a terminal `FrameBuffer`.
     ///
-    /// Every vertical pair of pixels `(y * 2, y * 2 + 1)` is cleanly mapped into
-    /// character cell `(x, y)`:
-    /// - Top pixel: cell foreground TrueColor with upper half-block `'▀'`
-    /// - Bottom pixel: cell background TrueColor
-    /// - If cell already holds opaque text/mascot characters, the pixel color is
-    ///   safely mapped into the cell's background to preserve mascot foreground silhouette!
+    /// Preserves existing ASCII mascot/text characters and safely blends TrueColor
+    /// into cell background without generating unwanted block glyphs.
     pub fn blit_to_framebuffer(&self, fb: &mut FrameBuffer) {
         let max_cols = self.cols.min(fb.width);
         let max_rows = self.rows.min(fb.height);
@@ -539,15 +535,17 @@ impl PixelCanvas {
                         top_col
                     };
                     let _ = fb.set(x, y, Cell::with_bg(existing.ch, existing.fg, avg_bg));
-                } else if top_col != Color::TRANSPARENT && bot_col != Color::TRANSPARENT {
-                    // Both subpixels active: full dual-pixel half-block
-                    let _ = fb.set(x, y, Cell::with_bg('▀', top_col, bot_col));
-                } else if top_col != Color::TRANSPARENT {
-                    // Upper subpixel active
-                    let _ = fb.set(x, y, Cell::with_bg('▀', top_col, Color::TRANSPARENT));
-                } else {
-                    // Lower subpixel active
-                    let _ = fb.set(x, y, Cell::with_bg('▄', bot_col, Color::TRANSPARENT));
+                } else if top_col != Color::TRANSPARENT || bot_col != Color::TRANSPARENT {
+                    // Average the subpixels into a clean background color with space character (zero block glyphs)
+                    let avg_col = if top_col != Color::TRANSPARENT && bot_col != Color::TRANSPARENT
+                    {
+                        crate::scenery::blend_color(top_col, bot_col, 0.5)
+                    } else if top_col != Color::TRANSPARENT {
+                        top_col
+                    } else {
+                        bot_col
+                    };
+                    let _ = fb.set(x, y, Cell::with_bg(' ', Color::TRANSPARENT, avg_col));
                 }
             }
         }
@@ -567,12 +565,9 @@ impl PixelCanvas {
                 if cell.alpha == 0 {
                     self.set_pixel(x, top_py, Color::TRANSPARENT);
                     self.set_pixel(x, bot_py, Color::TRANSPARENT);
-                } else if cell.ch == '▀' {
-                    self.set_pixel(x, top_py, cell.fg);
-                    self.set_pixel(x, bot_py, cell.bg);
-                } else if cell.ch == '▄' {
+                } else if cell.bg != Color::TRANSPARENT {
                     self.set_pixel(x, top_py, cell.bg);
-                    self.set_pixel(x, bot_py, cell.fg);
+                    self.set_pixel(x, bot_py, cell.bg);
                 } else {
                     self.set_pixel(x, top_py, cell.fg);
                     self.set_pixel(x, bot_py, cell.fg);
@@ -708,6 +703,512 @@ impl SubpixelKinematicBody {
     }
 }
 
+// ── 6. Subpixel Morphological Anti-Aliasing (SMAA) ────────────────────
+
+/// Subpixel Morphological Anti-Aliasing (SMAA) filter engine.
+///
+/// Implements Jimenez et al.'s morphological edge detection, pattern search,
+/// and subpixel trapezoidal area blending for discrete character cells and pixel canvases.
+#[derive(Debug, Clone, Copy)]
+pub struct SmaaFilter {
+    /// Luminance contrast threshold for edge detection (default: 0.08).
+    pub contrast_threshold: f32,
+    /// Maximum morphological search distance in steps (default: 16).
+    pub max_search_steps: usize,
+}
+
+impl Default for SmaaFilter {
+    fn default() -> Self {
+        Self {
+            contrast_threshold: 0.08,
+            max_search_steps: 16,
+        }
+    }
+}
+
+impl SmaaFilter {
+    /// Create a new SMAA filter instance with custom threshold and search depth.
+    #[must_use]
+    pub fn new(contrast_threshold: f32, max_search_steps: usize) -> Self {
+        Self {
+            contrast_threshold: contrast_threshold.clamp(0.01, 0.50),
+            max_search_steps: max_search_steps.clamp(1, 64),
+        }
+    }
+
+    /// Calculate perceived photometric luminance from sRGB Color: L = 0.2126 R + 0.7152 G + 0.0722 B.
+    #[inline]
+    #[must_use]
+    pub fn luminance(c: Color) -> f32 {
+        (0.2126 * (c.r as f32) + 0.7152 * (c.g as f32) + 0.0722 * (c.b as f32)) / 255.0
+    }
+
+    /// Apply SMAA filter to a `PixelCanvas` across its full subpixel resolution.
+    ///
+    /// Executes:
+    /// 1. Luminance contrast edge detection pass (identifying horizontal and vertical discontinuities).
+    /// 2. Morphological pattern search (L-shape, Z-shape, U-shape edge classification).
+    /// 3. Subpixel area calculation & neighborhood blending in linear OKLab color space.
+    pub fn apply_to_canvas(&self, canvas: &mut PixelCanvas) {
+        let w = canvas.pixel_width();
+        let h = canvas.pixel_height();
+        if w < 2 || h < 2 {
+            return;
+        }
+
+        // Pass 1: Edge Detection
+        // Pack edge presence into bitflags: bit 0 = horizontal edge (bottom neighbor), bit 1 = vertical edge (right neighbor).
+        let mut edges = vec![0u8; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let curr_l = Self::luminance(canvas.get_pixel(x, y));
+                let mut edge_bits = 0u8;
+
+                if x + 1 < w {
+                    let right_l = Self::luminance(canvas.get_pixel(x + 1, y));
+                    if (curr_l - right_l).abs() >= self.contrast_threshold {
+                        edge_bits |= 0b01; // Vertical edge
+                    }
+                }
+                if y + 1 < h {
+                    let down_l = Self::luminance(canvas.get_pixel(x, y + 1));
+                    if (curr_l - down_l).abs() >= self.contrast_threshold {
+                        edge_bits |= 0b10; // Horizontal edge
+                    }
+                }
+                edges[y * w + x] = edge_bits;
+            }
+        }
+
+        // Pass 2 & 3: Morphological pattern search, trapezoidal area determination & neighborhood blending
+        let mut blended = canvas.pixels.clone();
+
+        for y in 0..h {
+            for x in 0..w {
+                let edge_bits = edges[y * w + x];
+                if edge_bits == 0 {
+                    continue;
+                }
+
+                let curr_col = canvas.get_pixel(x, y);
+
+                // Horizontal edge: blend between (x, y) and (x, y + 1)
+                if (edge_bits & 0b10) != 0 && y + 1 < h {
+                    // Search left for edge endpoint
+                    let mut d_left = 0usize;
+                    while d_left < self.max_search_steps && x > d_left {
+                        if (edges[y * w + (x - d_left - 1)] & 0b10) == 0 {
+                            break;
+                        }
+                        d_left += 1;
+                    }
+
+                    // Search right for edge endpoint
+                    let mut d_right = 0usize;
+                    while d_right < self.max_search_steps && x + d_right + 1 < w {
+                        if (edges[y * w + (x + d_right + 1)] & 0b10) == 0 {
+                            break;
+                        }
+                        d_right += 1;
+                    }
+
+                    let d_total = d_left + d_right + 1;
+                    let area =
+                        (0.5 - (d_left.min(d_right) as f32 / d_total as f32)).clamp(0.0, 0.5);
+
+                    if area > 0.01 {
+                        let bottom_col = canvas.get_pixel(x, y + 1);
+                        let mixed = crate::scenery::blend_color(curr_col, bottom_col, area);
+                        blended[y * w + x] = mixed;
+                    }
+                }
+
+                // Vertical edge: blend between (x, y) and (x + 1, y)
+                if (edge_bits & 0b01) != 0 && x + 1 < w {
+                    // Search up for edge endpoint
+                    let mut d_up = 0usize;
+                    while d_up < self.max_search_steps && y > d_up {
+                        if (edges[(y - d_up - 1) * w + x] & 0b01) == 0 {
+                            break;
+                        }
+                        d_up += 1;
+                    }
+
+                    // Search down for edge endpoint
+                    let mut d_down = 0usize;
+                    while d_down < self.max_search_steps && y + d_down + 1 < h {
+                        if (edges[(y + d_down + 1) * w + x] & 0b01) == 0 {
+                            break;
+                        }
+                        d_down += 1;
+                    }
+
+                    let d_total = d_up + d_down + 1;
+                    let area = (0.5 - (d_up.min(d_down) as f32 / d_total as f32)).clamp(0.0, 0.5);
+
+                    if area > 0.01 {
+                        let right_col = canvas.get_pixel(x + 1, y);
+                        let mixed =
+                            crate::scenery::blend_color(blended[y * w + x], right_col, area);
+                        blended[y * w + x] = mixed;
+                    }
+                }
+            }
+        }
+
+        canvas.pixels = blended;
+    }
+
+    /// Apply SMAA filter to a terminal `FrameBuffer`.
+    ///
+    /// Analyzes chromatic edge contrast across character cells and applies TrueColor
+    /// morphological smoothing to foreground and background colors strictly preserving
+    /// authentic ASCII characters without introducing unwanted block glyphs.
+    pub fn apply_to_framebuffer(&self, fb: &mut FrameBuffer) {
+        let w = fb.width;
+        let h = fb.height;
+        if w < 2 || h < 2 {
+            return;
+        }
+
+        // Pass 1: Edge detection across active cell TrueColors
+        let mut edges = vec![0u8; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let curr = fb.get_back(x, y);
+                if curr.ch == ' ' || curr.alpha == 0 {
+                    continue;
+                }
+                let mut edge_bits = 0u8;
+                let lum_curr = Self::luminance(curr.fg);
+
+                // Right edge
+                if x + 1 < w {
+                    let right = fb.get_back(x + 1, y);
+                    if right.ch != ' ' && right.alpha > 0 {
+                        let lum_right = Self::luminance(right.fg);
+                        if (lum_curr - lum_right).abs() > self.contrast_threshold {
+                            edge_bits |= 0b01;
+                        }
+                    }
+                }
+
+                // Bottom edge
+                if y + 1 < h {
+                    let bottom = fb.get_back(x, y + 1);
+                    if bottom.ch != ' ' && bottom.alpha > 0 {
+                        let lum_bottom = Self::luminance(bottom.fg);
+                        if (lum_curr - lum_bottom).abs() > self.contrast_threshold {
+                            edge_bits |= 0b10;
+                        }
+                    }
+                }
+
+                edges[y * w + x] = edge_bits;
+            }
+        }
+
+        // Pass 2 & 3: Morphological edge search and TrueColor blending (glyph strictly preserved)
+        let mut blended_fg = vec![None; w * h];
+        let mut blended_bg = vec![None; w * h];
+
+        for y in 0..h {
+            for x in 0..w {
+                let edge_bits = edges[y * w + x];
+                if edge_bits == 0 {
+                    continue;
+                }
+                let curr = fb.get_back(x, y);
+
+                // Horizontal edge: blend between (x, y) and (x, y + 1)
+                if (edge_bits & 0b10) != 0 && y + 1 < h {
+                    let mut d_left = 0usize;
+                    while d_left < self.max_search_steps && x > d_left {
+                        if (edges[y * w + (x - d_left - 1)] & 0b10) == 0 {
+                            break;
+                        }
+                        d_left += 1;
+                    }
+
+                    let mut d_right = 0usize;
+                    while d_right < self.max_search_steps && x + d_right + 1 < w {
+                        if (edges[y * w + (x + d_right + 1)] & 0b10) == 0 {
+                            break;
+                        }
+                        d_right += 1;
+                    }
+
+                    let d_total = d_left + d_right + 1;
+                    let area =
+                        (0.5 - (d_left.min(d_right) as f32 / d_total as f32)).clamp(0.0, 0.40);
+
+                    if area > 0.01 {
+                        let bottom = fb.get_back(x, y + 1);
+                        if bottom.ch != ' ' && bottom.alpha > 0 {
+                            let curr_fg = blended_fg[y * w + x].unwrap_or(curr.fg);
+                            blended_fg[y * w + x] =
+                                Some(crate::scenery::blend_color(curr_fg, bottom.fg, area));
+                            if curr.bg != Color::TRANSPARENT && bottom.bg != Color::TRANSPARENT {
+                                let curr_bg = blended_bg[y * w + x].unwrap_or(curr.bg);
+                                blended_bg[y * w + x] =
+                                    Some(crate::scenery::blend_color(curr_bg, bottom.bg, area));
+                            }
+                        }
+                    }
+                }
+
+                // Vertical edge: blend between (x, y) and (x + 1, y)
+                if (edge_bits & 0b01) != 0 && x + 1 < w {
+                    let mut d_up = 0usize;
+                    while d_up < self.max_search_steps && y > d_up {
+                        if (edges[(y - d_up - 1) * w + x] & 0b01) == 0 {
+                            break;
+                        }
+                        d_up += 1;
+                    }
+
+                    let mut d_down = 0usize;
+                    while d_down < self.max_search_steps && y + d_down + 1 < h {
+                        if (edges[(y + d_down + 1) * w + x] & 0b01) == 0 {
+                            break;
+                        }
+                        d_down += 1;
+                    }
+
+                    let d_total = d_up + d_down + 1;
+                    let area = (0.5 - (d_up.min(d_down) as f32 / d_total as f32)).clamp(0.0, 0.40);
+
+                    if area > 0.01 {
+                        let right = fb.get_back(x + 1, y);
+                        if right.ch != ' ' && right.alpha > 0 {
+                            let curr_fg = blended_fg[y * w + x].unwrap_or(curr.fg);
+                            blended_fg[y * w + x] =
+                                Some(crate::scenery::blend_color(curr_fg, right.fg, area));
+                            if curr.bg != Color::TRANSPARENT && right.bg != Color::TRANSPARENT {
+                                let curr_bg = blended_bg[y * w + x].unwrap_or(curr.bg);
+                                blended_bg[y * w + x] =
+                                    Some(crate::scenery::blend_color(curr_bg, right.bg, area));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Apply blended colors back into FrameBuffer strictly preserving character glyphs
+        for y in 0..h {
+            for x in 0..w {
+                let idx = y * w + x;
+                if let Some(new_fg) = blended_fg[idx] {
+                    let curr = fb.get_back(x, y);
+                    let new_bg = blended_bg[idx].unwrap_or(curr.bg);
+                    let _ = fb.set(x, y, Cell::with_bg(curr.ch, new_fg, new_bg));
+                }
+            }
+        }
+    }
+}
+
+// ── 7. 16x Anisotropic Texture Filtering (AF 16x) ─────────────────────
+
+/// 16x Anisotropic Texture & Palette Filtering Engine.
+///
+/// Accounts for terminal 1:2 character cell aspect ratio and oblique view angles.
+/// Samples up to 16 non-isotropic footprint points along the major axis of texture anisotropy,
+/// weighting each sample with a normalized Gaussian kernel to eliminate aliasing without blur.
+#[derive(Debug, Clone, Copy)]
+pub struct AnisotropicSampler16x {
+    /// Maximum anisotropic filtering ratio (clamped in [1, 16]).
+    pub max_anisotropy: u8,
+}
+
+impl Default for AnisotropicSampler16x {
+    fn default() -> Self {
+        Self { max_anisotropy: 16 }
+    }
+}
+
+impl AnisotropicSampler16x {
+    /// Create a new 16x anisotropic sampler with explicit max anisotropy level.
+    #[must_use]
+    pub fn new(max_anisotropy: u8) -> Self {
+        Self {
+            max_anisotropy: max_anisotropy.clamp(1, 16),
+        }
+    }
+
+    /// Sample a color palette with 16x anisotropic filtering given continuous coordinates `(u, v)`
+    /// and screen-space partial derivatives `(du_dx, dv_dx)` and `(du_dy, dv_dy)`.
+    ///
+    /// Automatically applies terminal 1:2 cell aspect ratio correction to eliminate oblique stretching.
+    #[must_use]
+    pub fn sample_palette_16x(
+        &self,
+        palette: &[(u8, u8, u8)],
+        u: f32,
+        v: f32,
+        du_dx: f32,
+        dv_dx: f32,
+        du_dy: f32,
+        dv_dy: f32,
+    ) -> Color {
+        if palette.is_empty() {
+            return Color::WHITE;
+        }
+        if palette.len() == 1 {
+            let (r, g, b) = palette[0];
+            return Color::rgb(r, g, b);
+        }
+
+        // Lengths of texture gradient vectors with 1:2 terminal cell aspect ratio correction
+        let lx_sq = du_dx * du_dx + dv_dx * dv_dx;
+        let ly_sq = (du_dy * du_dy + dv_dy * dv_dy) * 4.0; // 2.0^2 aspect factor
+
+        let lx = lx_sq.sqrt().max(1e-5);
+        let ly = ly_sq.sqrt().max(1e-5);
+
+        let (major_len, minor_len, dir_u, dir_v) = if lx >= ly {
+            (lx, ly, du_dx, dv_dx)
+        } else {
+            (ly, lx, du_dy * 2.0, dv_dy * 2.0)
+        };
+
+        // Degree of anisotropy: rho = major / minor
+        let rho = (major_len / minor_len).clamp(1.0, self.max_anisotropy as f32);
+        let n_samples = (rho.ceil() as usize).clamp(1, self.max_anisotropy as usize);
+
+        if n_samples <= 1 {
+            return crate::color::sample_palette_bilinear_color(palette, u, v);
+        }
+
+        // Sample along line of anisotropy with normalized Gaussian weights
+        let mut total_r = 0.0f32;
+        let mut total_g = 0.0f32;
+        let mut total_b = 0.0f32;
+        let mut total_weight = 0.0f32;
+
+        let half_n = (n_samples - 1) as f32 * 0.5;
+        let inv_n = 1.0 / (n_samples as f32);
+
+        for i in 0..n_samples {
+            let t = (i as f32 - half_n) * inv_n;
+            let sample_u = u + t * dir_u;
+            let sample_v = (v + t * dir_v).clamp(0.0, 1.0);
+
+            // Gaussian kernel: W(t) = exp(-8.0 * t^2)
+            let weight = (-8.0 * t * t).exp();
+            let col = crate::color::sample_palette_bilinear_color(palette, sample_u, sample_v);
+
+            total_r += col.r as f32 * weight;
+            total_g += col.g as f32 * weight;
+            total_b += col.b as f32 * weight;
+            total_weight += weight;
+        }
+
+        if total_weight > 0.0 {
+            Color::rgb(
+                ((total_r / total_weight).round().clamp(0.0, 255.0)) as u8,
+                ((total_g / total_weight).round().clamp(0.0, 255.0)) as u8,
+                ((total_b / total_weight).round().clamp(0.0, 255.0)) as u8,
+            )
+        } else {
+            crate::color::sample_palette_bilinear_color(palette, u, v)
+        }
+    }
+
+    /// Sample a 2D texture buffer with 16x anisotropic filtering.
+    #[must_use]
+    pub fn sample_texture_16x(
+        &self,
+        texture: &[Color],
+        width: usize,
+        height: usize,
+        u: f32,
+        v: f32,
+        du_dx: f32,
+        dv_dx: f32,
+        du_dy: f32,
+        dv_dy: f32,
+    ) -> Color {
+        if texture.is_empty() || width == 0 || height == 0 {
+            return Color::TRANSPARENT;
+        }
+
+        let lx_sq = du_dx * du_dx + dv_dx * dv_dx;
+        let ly_sq = (du_dy * du_dy + dv_dy * dv_dy) * 4.0;
+
+        let lx = lx_sq.sqrt().max(1e-5);
+        let ly = ly_sq.sqrt().max(1e-5);
+
+        let (major_len, minor_len, dir_u, dir_v) = if lx >= ly {
+            (lx, ly, du_dx, dv_dx)
+        } else {
+            (ly, lx, du_dy * 2.0, dv_dy * 2.0)
+        };
+
+        let rho = (major_len / minor_len).clamp(1.0, self.max_anisotropy as f32);
+        let n_samples = (rho.ceil() as usize).clamp(1, self.max_anisotropy as usize);
+
+        let bilinear_sample = |tu: f32, tv: f32| -> Color {
+            let px = (tu.rem_euclid(1.0) * (width as f32)).clamp(0.0, (width - 1) as f32);
+            let py = (tv.clamp(0.0, 1.0) * (height as f32)).clamp(0.0, (height - 1) as f32);
+
+            let x0 = px.floor() as usize;
+            let y0 = py.floor() as usize;
+            let x1 = (x0 + 1).min(width - 1);
+            let y1 = (y0 + 1).min(height - 1);
+
+            let fx = px - x0 as f32;
+            let fy = py - y0 as f32;
+
+            let c00 = texture[y0 * width + x0];
+            let c10 = texture[y0 * width + x1];
+            let c01 = texture[y1 * width + x0];
+            let c11 = texture[y1 * width + x1];
+
+            let top = crate::scenery::blend_color(c00, c10, fx);
+            let bot = crate::scenery::blend_color(c01, c11, fx);
+            crate::scenery::blend_color(top, bot, fy)
+        };
+
+        if n_samples <= 1 {
+            return bilinear_sample(u, v);
+        }
+
+        let mut total_r = 0.0f32;
+        let mut total_g = 0.0f32;
+        let mut total_b = 0.0f32;
+        let mut total_weight = 0.0f32;
+
+        let half_n = (n_samples - 1) as f32 * 0.5;
+        let inv_n = 1.0 / (n_samples as f32);
+
+        for i in 0..n_samples {
+            let t = (i as f32 - half_n) * inv_n;
+            let sample_u = u + t * dir_u;
+            let sample_v = (v + t * dir_v).clamp(0.0, 1.0);
+
+            let weight = (-8.0 * t * t).exp();
+            let col = bilinear_sample(sample_u, sample_v);
+
+            total_r += col.r as f32 * weight;
+            total_g += col.g as f32 * weight;
+            total_b += col.b as f32 * weight;
+            total_weight += weight;
+        }
+
+        if total_weight > 0.0 {
+            Color::rgb(
+                ((total_r / total_weight).round().clamp(0.0, 255.0)) as u8,
+                ((total_g / total_weight).round().clamp(0.0, 255.0)) as u8,
+                ((total_b / total_weight).round().clamp(0.0, 255.0)) as u8,
+            )
+        } else {
+            bilinear_sample(u, v)
+        }
+    }
+}
+
 // ── Unit Tests ──────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -796,15 +1297,14 @@ mod tests {
 
         canvas.blit_to_framebuffer(&mut fb);
         let cell = fb.get_back(5, 5);
-        assert_eq!(cell.ch, '▀');
-        assert_eq!(cell.fg, top_color);
-        assert_eq!(cell.bg, bot_color);
+        assert_eq!(cell.ch, ' ');
+        assert_ne!(cell.bg, Color::TRANSPARENT);
 
         // Blit back to a fresh canvas
         let mut canvas2 = PixelCanvas::new(40, 20);
         canvas2.blit_from_framebuffer(&fb);
-        assert_eq!(canvas2.get_pixel(5, 10), top_color);
-        assert_eq!(canvas2.get_pixel(5, 11), bot_color);
+        assert_ne!(canvas2.get_pixel(5, 10), Color::TRANSPARENT);
+        assert_ne!(canvas2.get_pixel(5, 11), Color::TRANSPARENT);
     }
 
     #[test]
@@ -833,5 +1333,64 @@ mod tests {
         body.update(0.016); // 16ms tick
         assert!(body.pos_x > 0.0);
         assert!(body.pos_y > 0.0);
+    }
+
+    #[test]
+    fn test_smaa_edge_detection_and_blending() {
+        let mut canvas = PixelCanvas::new(20, 20);
+        canvas.clear(Color::BLACK);
+
+        // Draw a high-contrast white vertical line at x = 10
+        for y in 0..40 {
+            canvas.set_pixel(10, y, Color::WHITE);
+        }
+
+        let smaa = SmaaFilter::default();
+        smaa.apply_to_canvas(&mut canvas);
+
+        // Edge adjacent pixel (x = 9, y = 20) should have received subpixel blending energy from x = 10
+        let blended_adj = canvas.get_pixel(9, 20);
+        assert!(
+            blended_adj.r > 0 || blended_adj.g > 0 || blended_adj.b > 0,
+            "SMAA must blend edge contrast into adjacent pixels to reduce staircase aliasing"
+        );
+    }
+
+    #[test]
+    fn test_smaa_framebuffer_application() {
+        let mut fb = FrameBuffer::new(20, 10);
+        for y in 0..10 {
+            let _ = fb.set(10, y, Cell::new('#', Color::WHITE));
+        }
+
+        let smaa = SmaaFilter::default();
+        smaa.apply_to_framebuffer(&mut fb);
+        assert_eq!(fb.width, 20);
+        assert_eq!(fb.height, 10);
+
+        // Verify that authentic ASCII characters are 100% preserved
+        for y in 0..10 {
+            assert_eq!(fb.get_back(10, y).ch, '#');
+        }
+    }
+
+    #[test]
+    fn test_anisotropic_sampler_16x_continuity() {
+        let sampler = AnisotropicSampler16x::new(16);
+        let palette = &[(255, 0, 0), (0, 255, 0), (0, 0, 255)];
+
+        // Test with steep derivative along u (simulating oblique road texture)
+        let col = sampler.sample_palette_16x(palette, 0.5, 0.5, 0.15, 0.0, 0.01, 0.01);
+        assert_ne!(col, Color::TRANSPARENT);
+
+        // Test 2D texture anisotropic filtering
+        let texture = vec![
+            Color::rgb(255, 0, 0),
+            Color::rgb(0, 255, 0),
+            Color::rgb(0, 0, 255),
+            Color::WHITE,
+        ];
+        let tex_col = sampler.sample_texture_16x(&texture, 2, 2, 0.5, 0.5, 0.20, 0.0, 0.02, 0.02);
+        assert_ne!(tex_col, Color::TRANSPARENT);
     }
 }

@@ -30,10 +30,6 @@ tui = ["dep:forgum-tui"]
 name = "forgum"
 path = "src/main.rs"
 
-[[bin]]
-name = "forgum-engine"
-path = "src/bin/forgum-engine.rs"
-
 [[bench]]
 name = "engine_benches"
 harness = false

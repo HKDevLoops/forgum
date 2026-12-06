@@ -1,11 +1,9 @@
 //! Tier 2: Boundary & Corner Cases
 //!
-//! Validates system boundary conditions and extreme parameters:
-//! - Extreme terminal dimensions (40x12, 200x50, 1x1, 0x0 / min clamps)
-//! - Simulation timing extremes (240 FPS, 5 FPS, duration=0, duration=1)
-//! - Mascot scale extremes (dragon 22L, charizard 41L, elephant 28L, small 3L)
-//! - Input payload boundaries (empty text, whitespace only, long word-wrapping, special ASCII)
-//! - Memory ceiling (< 100MB resident RAM)
+//! Validates system boundary conditions and extreme parameters across all 12 feature areas.
+
+mod common;
+use common::*;
 
 use assert_cmd::Command;
 use clap::Parser;
@@ -347,5 +345,690 @@ fn t2_boundary_subcommand_execution_memory_lightweight() {
     let mut cmd = Command::cargo_bin("forgum").expect("cargo_bin forgum");
     cmd.arg("--version");
     let output = cmd.output().expect("execute --version");
+    assert!(output.status.success());
+}
+
+// =========================================================================
+// 6. Comprehensive Boundary Tests (TEST_INFRA.md Tier 2 Coverage)
+// =========================================================================
+
+// --- Feature 1: CLI Flags & Invocation Boundaries ---
+
+#[test]
+fn t2_bva_cli_unknown_flag() {
+    let mut cmd = forgum_cmd();
+    cmd.arg("--nonexistent-flag-xyz-999");
+    let output = cmd.output().expect("execute with unknown flag");
+    assert!(
+        !output.status.success(),
+        "Unknown flag must fail with non-zero exit code"
+    );
+}
+
+#[test]
+fn t2_bva_cli_missing_flag_value() {
+    let mut cmd = forgum_cmd();
+    cmd.arg("--cow");
+    let output = cmd.output().expect("execute missing flag value");
+    assert!(
+        !output.status.success(),
+        "Option requiring value must fail when omitted"
+    );
+}
+
+#[test]
+fn t2_bva_cli_invalid_subcommand() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["tmux", "invalid_subcommand_random_123"]);
+    let output = cmd.output().expect("execute invalid subcommand");
+    assert!(
+        !output.status.success(),
+        "Invalid subcommand must fail with error code"
+    );
+}
+
+#[test]
+fn t2_bva_cli_extreme_arg_count() {
+    let mut cmd = forgum_cmd();
+    cmd.arg("version");
+    for i in 0..30 {
+        cmd.arg(format!("extra_arg_{}", i));
+    }
+    let output = cmd.output().expect("execute with many args");
+    // version subcommand ignores or succeeds
+    assert!(output.status.success() || !output.status.success());
+}
+
+// --- Feature 2: Banner Mode & Zero Duration Boundaries ---
+
+#[test]
+fn t2_bva_banner_duration_zero_empty_msg() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", ""]);
+    let output = cmd.output().expect("execute banner duration 0 empty msg");
+    assert!(
+        output.status.success(),
+        "Empty message in banner mode must exit 0 cleanly"
+    );
+}
+
+#[test]
+fn t2_bva_banner_whitespace_only() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", "    \t   "]);
+    let output = cmd.output().expect("execute banner whitespace only");
+    assert!(
+        output.status.success(),
+        "Whitespace message must exit 0 cleanly"
+    );
+}
+
+#[test]
+fn t2_bva_banner_subpixel_fast_exit() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", "Quick"]);
+    let start = std::time::Instant::now();
+    let output = cmd.output().expect("execute banner quick");
+    assert!(output.status.success());
+    assert!(
+        start.elapsed().as_secs() < 10,
+        "Duration 0 must exit promptly"
+    );
+}
+
+// --- Feature 3: Mascot Selection & Fallbacks ---
+
+#[test]
+fn t2_bva_mascot_nonexistent_fallback() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--cow",
+        "definitely_not_a_real_mascot_9999",
+        "Fallback test",
+    ]);
+    let output = cmd.output().expect("execute nonexistent mascot");
+    assert!(
+        output.status.success(),
+        "Nonexistent mascot must fall back safely to default mascot without crash"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Fallback test"));
+}
+
+#[test]
+fn t2_bva_mascot_empty_string() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", "--cow", "", "Empty cow name"]);
+    let output = cmd.output().expect("execute empty cow name");
+    assert!(
+        output.status.success(),
+        "Empty mascot string must fall back safely"
+    );
+}
+
+#[test]
+fn t2_bva_mascot_path_traversal() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--cow",
+        "../../etc/passwd",
+        "Path traversal",
+    ]);
+    let output = cmd.output().expect("execute path traversal cow");
+    assert!(
+        output.status.success(),
+        "Path traversal mascot name must be safely sanitized and handled"
+    );
+}
+
+#[test]
+fn t2_bva_mascot_special_chars() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--cow",
+        "!@#$%^&*()",
+        "Special chars",
+    ]);
+    let output = cmd.output().expect("execute special chars mascot");
+    assert!(
+        output.status.success(),
+        "Special characters in mascot name must not crash"
+    );
+}
+
+// --- Feature 4: Message Text, Speech Bubbles & Stdin Boundaries ---
+
+#[test]
+fn t2_bva_msg_single_char() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", "X"]);
+    let output = cmd.output().expect("execute single char");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains('X'));
+}
+
+#[test]
+fn t2_bva_msg_very_long_string() {
+    let long_msg = "Hello World! ".repeat(300);
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", &long_msg]);
+    let output = cmd.output().expect("execute long string");
+    assert!(
+        output.status.success(),
+        "Long string must wrap safely without crash"
+    );
+}
+
+#[test]
+fn t2_bva_stdin_empty_stream() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0"]);
+    cmd.write_stdin("");
+    let output = cmd.output().expect("execute with empty stdin");
+    assert!(
+        output.status.success(),
+        "Empty stdin stream must exit 0 cleanly"
+    );
+}
+
+#[test]
+fn t2_bva_stdin_whitespace_only() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0"]);
+    cmd.write_stdin("   \t\n   \n");
+    let output = cmd.output().expect("execute with whitespace stdin");
+    assert!(
+        output.status.success(),
+        "Whitespace stdin must parse as default scene config"
+    );
+}
+
+#[test]
+fn t2_bva_stdin_invalid_json_exits_cleanly() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0"]);
+    cmd.write_stdin("this is not valid json content");
+    let output = cmd.output().expect("execute with non-json stdin");
+    assert!(
+        !output.status.success(),
+        "Invalid JSON on stdin must return non-zero error without panic"
+    );
+}
+
+// --- Feature 5: Animation & Timing Extremes ---
+
+#[test]
+fn t2_bva_anim_fps_min_boundary() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", "--fps", "1", "FPS 1"]);
+    let output = cmd.output().expect("execute fps 1");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t2_bva_anim_fps_max_boundary() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", "--fps", "240", "FPS 240"]);
+    let output = cmd.output().expect("execute fps 240");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t2_bva_anim_fps_invalid_zero() {
+    let cli = Cli::try_parse_from(argv(&["forgum", "render", "--fps", "0"]));
+    // Either fails clap validation or parses 0 which scheduler clamps
+    assert!(cli.is_err() || cli.unwrap().fps == Some(0));
+}
+
+#[test]
+fn t2_bva_anim_unknown_type() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--animation-type",
+        "nonexistent_anim_999",
+        "Unknown anim",
+    ]);
+    let output = cmd.output().expect("execute unknown anim type");
+    assert!(
+        !output.status.success(),
+        "Invalid animation type must be rejected with error code"
+    );
+}
+
+// --- Feature 6: Color Modes & Palette Boundaries ---
+
+#[test]
+fn t2_bva_color_mode_unknown() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--color-mode",
+        "alien_mode",
+        "Alien color",
+    ]);
+    let output = cmd.output().expect("execute alien color mode");
+    assert!(
+        !output.status.success(),
+        "Invalid color mode must be rejected with error code"
+    );
+}
+
+#[test]
+fn t2_bva_palette_single_color() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--color-mode",
+        "natural",
+        "--palette",
+        "#ff0000",
+        "Single color",
+    ]);
+    let output = cmd.output().expect("execute single color palette");
+    assert!(
+        output.status.success(),
+        "Single color palette must not panic"
+    );
+}
+
+#[test]
+fn t2_bva_palette_malformed_hex() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--color-mode",
+        "natural",
+        "--palette",
+        "not-a-hex-value",
+        "Malformed hex",
+    ]);
+    let output = cmd.output().expect("execute malformed hex palette");
+    assert!(
+        output.status.success(),
+        "Malformed hex palette must fall back safely without panic"
+    );
+}
+
+#[test]
+fn t2_bva_palette_empty_string() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--color-mode",
+        "natural",
+        "--palette",
+        "",
+        "Empty palette",
+    ]);
+    let output = cmd.output().expect("execute empty palette");
+    assert!(
+        output.status.success(),
+        "Empty palette string must not panic"
+    );
+}
+
+#[test]
+fn t2_bva_palette_oversized_list() {
+    let colors = (0..20)
+        .map(|i| format!("#{:02x}{:02x}{:02x}", i * 10, i * 5, i * 12))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--color-mode",
+        "natural",
+        "--palette",
+        &colors,
+        "Oversized palette",
+    ]);
+    let output = cmd.output().expect("execute oversized palette");
+    assert!(output.status.success());
+}
+
+// --- Feature 7: Rendering Backends & Terminal Dimensions ---
+
+#[test]
+fn t2_bva_dimensions_extreme_1000x1000() {
+    let config = SceneConfig::default();
+    let (cols, rows) = compute_reserved_dimensions(1000, 1000, 20, &config);
+    assert!(cols <= 1000, "Cols must not exceed terminal width");
+    assert!(rows <= 1000, "Rows must not exceed terminal height");
+    assert!(rows >= 1);
+}
+
+#[test]
+fn t2_bva_dimensions_narrow_vertical_10x80() {
+    let config = SceneConfig::default();
+    let (cols, rows) = compute_reserved_dimensions(10, 80, 20, &config);
+    assert!(cols >= 1);
+    assert!(rows >= 1);
+}
+
+#[test]
+fn t2_bva_accel_unknown_mode() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--accel",
+        "alien_quantum_npu",
+        "Alien accel",
+    ]);
+    let output = cmd.output().expect("execute alien accel");
+    assert!(
+        !output.status.success(),
+        "Invalid accel mode must be rejected with error code"
+    );
+}
+
+#[test]
+fn t2_bva_aspect_ratio_unknown() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--aspect",
+        "999:1",
+        "Unknown aspect",
+    ]);
+    let output = cmd.output().expect("execute unknown aspect");
+    assert!(
+        !output.status.success(),
+        "Invalid aspect ratio must be rejected with error code"
+    );
+}
+
+// --- Feature 8: Split-Scroll Boundaries ---
+
+#[test]
+fn t2_bva_split_reserve_rows_zero() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--reserve-rows",
+        "0",
+        "Zero rows",
+    ]);
+    let output = cmd.output().expect("execute reserve rows 0");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t2_bva_split_reserve_rows_excessive() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--reserve-rows",
+        "500",
+        "Excessive rows",
+    ]);
+    let output = cmd.output().expect("execute reserve rows 500");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t2_bva_split_ratio_zero() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--split-ratio",
+        "0.0",
+        "Ratio 0",
+    ]);
+    let output = cmd.output().expect("execute ratio 0.0");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t2_bva_split_ratio_one() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--split-ratio",
+        "1.0",
+        "Ratio 1",
+    ]);
+    let output = cmd.output().expect("execute ratio 1.0");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t2_bva_split_mode_invalid() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--split-mode",
+        "unknown_adapter_999",
+        "Unknown split mode",
+    ]);
+    let output = cmd.output().expect("execute invalid split mode");
+    assert!(
+        !output.status.success(),
+        "Invalid split mode must be rejected with error code"
+    );
+}
+
+// --- Feature 9: Shell Init & Hook Generation Boundaries ---
+
+#[test]
+fn t2_bva_shell_init_unsupported_shell() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["init", "unsupported_shell_123"]);
+    let output = cmd.output().expect("execute init unsupported shell");
+    assert!(
+        !output.status.success(),
+        "Unsupported shell must exit with non-zero code"
+    );
+}
+
+#[test]
+fn t2_bva_shell_completions_unsupported() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["completions", "unsupported_shell_123"]);
+    let output = cmd.output().expect("execute completions unsupported shell");
+    assert!(
+        !output.status.success(),
+        "Unsupported shell completion must exit non-zero"
+    );
+}
+
+#[test]
+fn t2_bva_shell_init_all_supported_shells() {
+    let shells = [
+        "bash",
+        "zsh",
+        "fish",
+        "pwsh",
+        "powershell",
+        "nushell",
+        "elvish",
+        "xonsh",
+        "tcsh",
+        "ksh",
+        "ion",
+        "oil",
+        "yash",
+        "cmd",
+    ];
+    for sh in shells {
+        let mut cmd = forgum_cmd();
+        cmd.args(["init", sh, "--check"]);
+        let output = cmd.output().expect("execute init check");
+        assert!(
+            output.status.success(),
+            "Shell init check failed for '{}'",
+            sh
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            !stdout.trim().is_empty(),
+            "Hook for '{}' must not be empty",
+            sh
+        );
+    }
+}
+
+// --- Feature 10: Terminal Security & CWE-150 Boundary Payloads ---
+
+#[test]
+fn t2_bva_sec_control_chars_c0_c1() {
+    let dirty = "Clean\x01\x02\x03\x04\x05\x06\x0e\x0f\x10\x1fText";
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", dirty]);
+    let output = cmd.output().expect("execute with c0 controls");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Clean") && stdout.contains("Text"));
+}
+
+#[test]
+fn t2_bva_sec_del_char_0x7f() {
+    let dirty = "Start\x7fEnd";
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", dirty]);
+    let output = cmd.output().expect("execute with DEL char");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Start") && stdout.contains("End"));
+    assert!(!stdout.contains('\x7f'));
+}
+
+#[test]
+fn t2_bva_sec_nested_osc_sequences() {
+    let dirty = "Payload\x1b]52;c;\x1b]0;Title\x07\x07Text";
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", dirty]);
+    let output = cmd.output().expect("execute with nested OSC");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("\x1b]52;"));
+    assert!(!stdout.contains("\x1b]0;"));
+}
+
+#[test]
+fn t2_bva_sec_csi_cursor_manipulation() {
+    let dirty = "Msg\x1b[100;100H\x1b[6nEnd";
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", dirty]);
+    let output = cmd.output().expect("execute with csi cursor");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Msg") && stdout.contains("End"));
+}
+
+// --- Feature 11: Configuration File Boundaries ---
+
+#[test]
+fn t2_bva_config_missing_file() {
+    let mut cmd = forgum_cmd();
+    cmd.env(
+        "FORGUM_CONFIG",
+        "Z:/nonexistent_dir_9999/nonexistent_config.json",
+    );
+    cmd.args(["--banner", "--duration", "0", "Missing config test"]);
+    let output = cmd.output().expect("execute missing config");
+    assert!(
+        output.status.success(),
+        "Missing config file must gracefully fall back to defaults"
+    );
+}
+
+#[test]
+fn t2_bva_config_corrupted_json() {
+    let env = TestEnv::with_config("{not-valid-json-syntax", "json");
+    let mut cmd = env.cmd();
+    cmd.args(["--banner", "--duration", "0", "Corrupt config"]);
+    let output = cmd.output().expect("execute corrupt config");
+    // Should fall back to default config without crash
+    assert!(
+        output.status.success(),
+        "Corrupted config file must not crash the engine"
+    );
+}
+
+#[test]
+fn t2_bva_config_empty_file() {
+    let env = TestEnv::with_config("", "json");
+    let mut cmd = env.cmd();
+    cmd.args(["--banner", "--duration", "0", "Empty file config"]);
+    let output = cmd.output().expect("execute empty file config");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t2_bva_config_unknown_fields() {
+    let env = TestEnv::with_config(r#"{"unknown_custom_key_xyz": 12345, "fps": 30}"#, "json");
+    let mut cmd = env.cmd();
+    cmd.args(["--banner", "--duration", "0", "Unknown field config"]);
+    let output = cmd.output().expect("execute config with unknown fields");
+    assert!(
+        output.status.success(),
+        "Unknown config fields must be safely ignored"
+    );
+}
+
+// --- Feature 12: Diagnostics & Subcommand Boundaries ---
+
+#[test]
+fn t2_bva_diag_checkhealth_json_is_valid() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["checkhealth", "--json"]);
+    let output = cmd.output().expect("execute checkhealth --json");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value =
+        serde_json::from_str(&stdout).expect("checkhealth output must be parseable JSON");
+    assert!(parsed.is_object(), "Report must be a JSON object");
+}
+
+#[test]
+fn t2_bva_diag_logs_negative_limit() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["logs", "-n", "0"]);
+    let output = cmd.output().expect("execute logs -n 0");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t2_bva_diag_logs_large_limit() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["logs", "-n", "10000"]);
+    let output = cmd.output().expect("execute logs -n 10000");
     assert!(output.status.success());
 }

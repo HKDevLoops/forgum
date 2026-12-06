@@ -8,7 +8,7 @@ fn argv(parts: &[&str]) -> Vec<String> {
 
 #[test]
 fn version_flag_panics_or_exits() {
-    let r = parse_args(argv(&["forgum-engine", "--version"]));
+    let r = parse_args(argv(&["forgum", "--version"]));
     assert!(r.is_err());
     let err = r.unwrap_err();
     assert_eq!(err.exit_code, 0);
@@ -16,20 +16,20 @@ fn version_flag_panics_or_exits() {
 
 #[test]
 fn version_subcommand_parses_cleanly() {
-    let r = parse_args(argv(&["forgum-engine", "version"])).unwrap();
+    let r = parse_args(argv(&["forgum", "version"])).unwrap();
     assert!(matches!(r.1, Some(Commands::Version)));
 }
 
 #[test]
 fn help_flag_exit_code_zero() {
-    let r = parse_args(argv(&["forgum-engine", "--help"]));
+    let r = parse_args(argv(&["forgum", "--help"]));
     assert!(r.is_err());
     assert_eq!(r.unwrap_err().exit_code, 0);
 }
 
 #[test]
 fn unknown_flag_exit_code_64() {
-    let r = parse_args(argv(&["forgum-engine", "--not-a-real-flag"]));
+    let r = parse_args(argv(&["forgum", "--not-a-real-flag"]));
     assert!(r.is_err());
     assert_eq!(r.unwrap_err().exit_code, 64);
 }
@@ -37,7 +37,7 @@ fn unknown_flag_exit_code_64() {
 #[test]
 fn global_flags_parse() {
     let cli = Cli::try_parse_from(argv(&[
-        "forgum-engine",
+        "forgum",
         "--reduce-motion",
         "--text-only",
         "--eyes",
@@ -61,13 +61,7 @@ fn global_flags_parse() {
 #[test]
 fn cow_text_effect_flags() {
     let cli = Cli::try_parse_from(argv(&[
-        "forgum-engine",
-        "--cow",
-        "tux",
-        "--text",
-        "hi",
-        "--effect",
-        "aurora",
+        "forgum", "--cow", "tux", "--text", "hi", "--effect", "aurora",
     ]))
     .unwrap();
     assert_eq!(cli.cow.as_deref(), Some("tux"));
@@ -77,14 +71,14 @@ fn cow_text_effect_flags() {
 
 #[test]
 fn background_flag_sets_overlay_field() {
-    let cli = Cli::try_parse_from(argv(&["forgum-engine", "--background"])).unwrap();
+    let cli = Cli::try_parse_from(argv(&["forgum", "--background"])).unwrap();
     assert!(cli.background);
 }
 
 #[test]
 fn build_scene_uses_cli_eyes_tongue() {
     let (a, _) = parse_args(argv(&[
-        "forgum-engine",
+        "forgum",
         "render",
         "--eyes",
         "$$",
@@ -109,7 +103,7 @@ fn build_scene_text_only_does_not_change_config() {
     let cfg_path = tmp.path().join("config.json");
     std::fs::write(&cfg_path, r#"{}"#).unwrap();
     let (a, _) = parse_args(argv(&[
-        "forgum-engine",
+        "forgum",
         "render",
         "--config",
         cfg_path.to_str().unwrap(),
@@ -138,7 +132,7 @@ fn file_overlay_wins_for_set_fields() {
     .unwrap();
 
     let (a, _) = parse_args(argv(&[
-        "forgum-engine",
+        "forgum",
         "render",
         "--config",
         cfg_path.to_str().unwrap(),
@@ -166,7 +160,7 @@ fn file_overlay_without_fps_uses_default_not_config() {
     std::fs::write(&file_path, r#"{"cow":"override","effect":"aurora"}"#).unwrap();
 
     let (a, _) = parse_args(argv(&[
-        "forgum-engine",
+        "forgum",
         "render",
         "--config",
         cfg_path.to_str().unwrap(),
@@ -183,21 +177,21 @@ fn file_overlay_without_fps_uses_default_not_config() {
 
 #[test]
 fn demo_subcommand() {
-    let (a, cmd) = parse_args(argv(&["forgum-engine", "demo"])).unwrap();
+    let (a, cmd) = parse_args(argv(&["forgum", "demo"])).unwrap();
     assert_eq!(a.command, Command::Demo);
     assert!(matches!(cmd, Some(Commands::Demo)));
 }
 
 #[test]
 fn showcase_subcommand() {
-    let (a, cmd) = parse_args(argv(&["forgum-engine", "showcase"])).unwrap();
+    let (a, cmd) = parse_args(argv(&["forgum", "showcase"])).unwrap();
     assert_eq!(a.command, Command::Showcase);
     assert!(matches!(cmd, Some(Commands::Showcase)));
 }
 
 #[test]
 fn say_subcommand_captures_cmd() {
-    let (a, cmd) = parse_args(argv(&["forgum-engine", "say", "echo", "hello"])).unwrap();
+    let (a, cmd) = parse_args(argv(&["forgum", "say", "echo", "hello"])).unwrap();
     assert_eq!(a.command, Command::Say);
     assert!(
         matches!(cmd, Some(Commands::Say { cmd }) if cmd == vec!["echo".to_string(), "hello".to_string()])
@@ -206,7 +200,7 @@ fn say_subcommand_captures_cmd() {
 
 #[test]
 fn timer_subcommand_captures_cmd() {
-    let (a, cmd) = parse_args(argv(&["forgum-engine", "timer", "sleep", "1"])).unwrap();
+    let (a, cmd) = parse_args(argv(&["forgum", "timer", "sleep", "1"])).unwrap();
     assert_eq!(a.command, Command::Timer);
     assert!(
         matches!(cmd, Some(Commands::Timer { cmd }) if cmd == vec!["sleep".to_string(), "1".to_string()])
@@ -215,7 +209,7 @@ fn timer_subcommand_captures_cmd() {
 
 #[test]
 fn battle_subcommand_defaults() {
-    let (a, cmd) = parse_args(argv(&["forgum-engine", "battle"])).unwrap();
+    let (a, cmd) = parse_args(argv(&["forgum", "battle"])).unwrap();
     assert_eq!(a.command, Command::Battle);
     assert!(
         matches!(cmd, Some(Commands::Battle { name1, name2, .. }) if name1 == "Alice" && name2 == "Bob")
@@ -225,12 +219,7 @@ fn battle_subcommand_defaults() {
 #[test]
 fn battle_subcommand_custom_names() {
     let (_a, cmd) = parse_args(argv(&[
-        "forgum-engine",
-        "battle",
-        "--name1",
-        "Zoe",
-        "--name2",
-        "Yan",
+        "forgum", "battle", "--name1", "Zoe", "--name2", "Yan",
     ]))
     .unwrap();
     assert!(
@@ -241,7 +230,7 @@ fn battle_subcommand_custom_names() {
 #[test]
 fn rps_battle_subcommand_and_alias() {
     let (a, cmd) = parse_args(argv(&[
-        "forgum-engine",
+        "forgum",
         "rps-battle",
         "--player",
         "Knight",
@@ -256,8 +245,7 @@ fn rps_battle_subcommand_and_alias() {
         matches!(cmd, Some(Commands::RpsBattle { player, cpu, choice, .. }) if player == "Knight" && cpu == "Dragon" && choice == Some("rock".to_string()))
     );
 
-    let (a_alias, cmd_alias) =
-        parse_args(argv(&["forgum-engine", "rps", "-c", "scissors"])).unwrap();
+    let (a_alias, cmd_alias) = parse_args(argv(&["forgum", "rps", "-c", "scissors"])).unwrap();
     assert_eq!(a_alias.command, Command::RpsBattle);
     assert!(
         matches!(cmd_alias, Some(Commands::RpsBattle { choice, .. }) if choice == Some("scissors".to_string()))
@@ -266,35 +254,35 @@ fn rps_battle_subcommand_and_alias() {
 
 #[test]
 fn theme_list_subcommand() {
-    let (a, cmd) = parse_args(argv(&["forgum-engine", "theme", "list"])).unwrap();
+    let (a, cmd) = parse_args(argv(&["forgum", "theme", "list"])).unwrap();
     assert_eq!(a.command, Command::Theme);
     assert!(matches!(cmd, Some(Commands::Theme { sub: _ })));
 }
 
 #[test]
 fn herd_list_subcommand() {
-    let (a, cmd) = parse_args(argv(&["forgum-engine", "herd", "list"])).unwrap();
+    let (a, cmd) = parse_args(argv(&["forgum", "herd", "list"])).unwrap();
     assert_eq!(a.command, Command::Herd);
     assert!(matches!(cmd, Some(Commands::Herd { sub: _ })));
 }
 
 #[test]
 fn remote_who_subcommand() {
-    let (a, cmd) = parse_args(argv(&["forgum-engine", "remote", "who"])).unwrap();
+    let (a, cmd) = parse_args(argv(&["forgum", "remote", "who"])).unwrap();
     assert_eq!(a.command, Command::Remote);
     assert!(matches!(cmd, Some(Commands::Remote { sub: _ })));
 }
 
 #[test]
 fn tmux_wezterm_subcommand() {
-    let (a, cmd) = parse_args(argv(&["forgum-engine", "tmux", "wez-term"])).unwrap();
+    let (a, cmd) = parse_args(argv(&["forgum", "tmux", "wez-term"])).unwrap();
     assert_eq!(a.command, Command::Tmux);
     assert!(matches!(cmd, Some(Commands::Tmux { sub: _ })));
 }
 
 #[test]
 fn init_pwsh_subcommand() {
-    let (a, cmd) = parse_args(argv(&["forgum-engine", "init", "pwsh"])).unwrap();
+    let (a, cmd) = parse_args(argv(&["forgum", "init", "pwsh"])).unwrap();
     assert_eq!(a.command, Command::Init);
     assert!(matches!(
         cmd,
@@ -307,8 +295,7 @@ fn init_pwsh_subcommand() {
 
 #[test]
 fn status_line_max_len_flag() {
-    let cli =
-        Cli::try_parse_from(argv(&["forgum-engine", "status-line", "--max-len", "120"])).unwrap();
+    let cli = Cli::try_parse_from(argv(&["forgum", "status-line", "--max-len", "120"])).unwrap();
     match cli.command {
         Some(Commands::StatusLine { max_len, .. }) => assert_eq!(max_len, 120),
         _ => panic!("expected StatusLine"),
@@ -317,14 +304,14 @@ fn status_line_max_len_flag() {
 
 #[test]
 fn default_command_is_render() {
-    let (a, cmd) = parse_args(argv(&["forgum-engine"])).unwrap();
+    let (a, cmd) = parse_args(argv(&["forgum"])).unwrap();
     assert_eq!(a.command, Command::Render);
     assert!(cmd.is_none());
 }
 
 #[test]
 fn think_flag_sets_think_field_and_config() {
-    let (a, _) = parse_args(argv(&["forgum-engine", "render", "--think"])).unwrap();
+    let (a, _) = parse_args(argv(&["forgum", "render", "--think"])).unwrap();
     assert!(a.think);
     let cfg = build_scene_config(&a).unwrap();
     assert!(cfg.think);
@@ -332,7 +319,7 @@ fn think_flag_sets_think_field_and_config() {
 
 #[test]
 fn think_subcommand_parses_thought_text() {
-    let (a, cmd) = parse_args(argv(&["forgum-engine", "think", "I", "ponder", "deeply"])).unwrap();
+    let (a, cmd) = parse_args(argv(&["forgum", "think", "I", "ponder", "deeply"])).unwrap();
     assert_eq!(a.command, Command::Think);
     assert!(a.think);
     assert_eq!(a.text.as_deref(), Some("I ponder deeply"));
@@ -344,7 +331,7 @@ fn think_subcommand_parses_thought_text() {
 
 #[test]
 fn think_subcommand_without_args_sets_think() {
-    let (a, cmd) = parse_args(argv(&["forgum-engine", "think"])).unwrap();
+    let (a, cmd) = parse_args(argv(&["forgum", "think"])).unwrap();
     assert_eq!(a.command, Command::Think);
     assert!(a.think);
     assert!(a.text.is_none());
@@ -355,7 +342,7 @@ fn think_subcommand_without_args_sets_think() {
 
 #[test]
 fn speech_flag_sets_speech_field_and_forces_speech_bubble() {
-    let (a, _) = parse_args(argv(&["forgum-engine", "render", "--speech"])).unwrap();
+    let (a, _) = parse_args(argv(&["forgum", "render", "--speech"])).unwrap();
     assert!(a.speech);
     let cfg = build_scene_config(&a).unwrap();
     assert!(!cfg.think);
@@ -363,7 +350,7 @@ fn speech_flag_sets_speech_field_and_forces_speech_bubble() {
 
 #[test]
 fn speech_short_flag_sets_speech_field() {
-    let (a, _) = parse_args(argv(&["forgum-engine", "-S", "Hello speech"])).unwrap();
+    let (a, _) = parse_args(argv(&["forgum", "-S", "Hello speech"])).unwrap();
     assert!(a.speech);
     let cfg = build_scene_config(&a).unwrap();
     assert!(!cfg.think);
@@ -372,7 +359,7 @@ fn speech_short_flag_sets_speech_field() {
 
 #[test]
 fn speech_flag_overrides_think_flag() {
-    let (a, _) = parse_args(argv(&["forgum-engine", "render", "--think", "--speech"])).unwrap();
+    let (a, _) = parse_args(argv(&["forgum", "render", "--think", "--speech"])).unwrap();
     assert!(a.speech);
     let cfg = build_scene_config(&a).unwrap();
     // --speech explicitly overrides think to false
@@ -381,13 +368,7 @@ fn speech_flag_overrides_think_flag() {
 
 #[test]
 fn speech_flag_overrides_think_subcommand() {
-    let (a, _) = parse_args(argv(&[
-        "forgum-engine",
-        "think",
-        "--speech",
-        "Spoken thought",
-    ]))
-    .unwrap();
+    let (a, _) = parse_args(argv(&["forgum", "think", "--speech", "Spoken thought"])).unwrap();
     assert!(a.speech);
     let cfg = build_scene_config(&a).unwrap();
     assert!(!cfg.think);
@@ -396,43 +377,43 @@ fn speech_flag_overrides_think_subcommand() {
 
 #[test]
 fn animal_list_arg_parses_list_value() {
-    let (a, _) = parse_args(argv(&["forgum-engine", "--animal", "list"])).unwrap();
+    let (a, _) = parse_args(argv(&["forgum", "--animal", "list"])).unwrap();
     assert_eq!(a.cow.as_deref(), Some("list"));
 }
 
 #[test]
 fn effect_list_arg_parses_list_value() {
-    let (a, _) = parse_args(argv(&["forgum-engine", "--effect", "list"])).unwrap();
+    let (a, _) = parse_args(argv(&["forgum", "--effect", "list"])).unwrap();
     assert_eq!(a.effect.as_deref(), Some("list"));
 }
 
 #[test]
 fn mountain_list_arg_parses_list_value() {
-    let (a, _) = parse_args(argv(&["forgum-engine", "--mountain", "list"])).unwrap();
+    let (a, _) = parse_args(argv(&["forgum", "--mountain", "list"])).unwrap();
     assert_eq!(a.mountain.as_deref(), Some("list"));
 }
 
 #[test]
 fn road_list_arg_parses_list_value() {
-    let (a, _) = parse_args(argv(&["forgum-engine", "--road", "list"])).unwrap();
+    let (a, _) = parse_args(argv(&["forgum", "--road", "list"])).unwrap();
     assert_eq!(a.road.as_deref(), Some("list"));
 }
 
 #[test]
 fn env_list_arg_parses_list_value() {
-    let (a, _) = parse_args(argv(&["forgum-engine", "--env", "list"])).unwrap();
+    let (a, _) = parse_args(argv(&["forgum", "--env", "list"])).unwrap();
     assert_eq!(a.environment.as_deref(), Some("list"));
 }
 
 #[test]
 fn color_mode_list_arg_parses_list_value() {
-    let (a, _) = parse_args(argv(&["forgum-engine", "--color-mode", "list"])).unwrap();
+    let (a, _) = parse_args(argv(&["forgum", "--color-mode", "list"])).unwrap();
     assert_eq!(a.color_mode.as_deref(), Some("list"));
 }
 
 #[test]
 fn completions_list_and_default_subcommand() {
-    let (a, cmd) = parse_args(argv(&["forgum-engine", "completions", "list"])).unwrap();
+    let (a, cmd) = parse_args(argv(&["forgum", "completions", "list"])).unwrap();
     assert_eq!(a.command, Command::Completions);
     assert!(matches!(
         cmd,
@@ -442,7 +423,7 @@ fn completions_list_and_default_subcommand() {
         })
     ));
 
-    let (a_def, cmd_def) = parse_args(argv(&["forgum-engine", "completions"])).unwrap();
+    let (a_def, cmd_def) = parse_args(argv(&["forgum", "completions"])).unwrap();
     assert_eq!(a_def.command, Command::Completions);
     assert!(matches!(
         cmd_def,
@@ -455,7 +436,7 @@ fn completions_list_and_default_subcommand() {
 
 #[test]
 fn init_list_and_default_subcommand() {
-    let (a, cmd) = parse_args(argv(&["forgum-engine", "init", "list"])).unwrap();
+    let (a, cmd) = parse_args(argv(&["forgum", "init", "list"])).unwrap();
     assert_eq!(a.command, Command::Init);
     assert!(matches!(
         cmd,
@@ -465,18 +446,18 @@ fn init_list_and_default_subcommand() {
         })
     ));
 
-    let (a_def, cmd_def) = parse_args(argv(&["forgum-engine", "init"])).unwrap();
+    let (a_def, cmd_def) = parse_args(argv(&["forgum", "init"])).unwrap();
     assert_eq!(a_def.command, Command::Init);
     assert!(matches!(cmd_def, Some(Commands::Init { shell: None, .. })));
 }
 
 #[test]
 fn config_list_flag_and_key_query() {
-    let (a, cmd) = parse_args(argv(&["forgum-engine", "config", "--list"])).unwrap();
+    let (a, cmd) = parse_args(argv(&["forgum", "config", "--list"])).unwrap();
     assert_eq!(a.command, Command::Config);
     assert!(matches!(cmd, Some(Commands::Config { list: true, .. })));
 
-    let (a2, cmd2) = parse_args(argv(&["forgum-engine", "config", "list"])).unwrap();
+    let (a2, cmd2) = parse_args(argv(&["forgum", "config", "list"])).unwrap();
     assert_eq!(a2.command, Command::Config);
     assert!(matches!(
         cmd2,
@@ -489,7 +470,7 @@ fn config_list_flag_and_key_query() {
 
 #[test]
 fn tmux_list_subcommand_parses() {
-    let (a, cmd) = parse_args(argv(&["forgum-engine", "tmux", "list"])).unwrap();
+    let (a, cmd) = parse_args(argv(&["forgum", "tmux", "list"])).unwrap();
     assert_eq!(a.command, Command::Tmux);
     assert!(matches!(
         cmd,
@@ -501,7 +482,7 @@ fn tmux_list_subcommand_parses() {
 
 #[test]
 fn remote_list_subcommand_parses() {
-    let (a, cmd) = parse_args(argv(&["forgum-engine", "remote", "list"])).unwrap();
+    let (a, cmd) = parse_args(argv(&["forgum", "remote", "list"])).unwrap();
     assert_eq!(a.command, Command::Remote);
     assert!(matches!(
         cmd,
@@ -513,14 +494,14 @@ fn remote_list_subcommand_parses() {
 
 #[test]
 fn list_subcommand_and_options_aliases() {
-    let (a, cmd) = parse_args(argv(&["forgum-engine", "list", "effects"])).unwrap();
+    let (a, cmd) = parse_args(argv(&["forgum", "list", "effects"])).unwrap();
     assert_eq!(a.command, Command::List);
     assert!(matches!(
         cmd,
         Some(Commands::List { ref category }) if category == "effects"
     ));
 
-    let (a2, cmd2) = parse_args(argv(&["forgum-engine", "options", "scenery"])).unwrap();
+    let (a2, cmd2) = parse_args(argv(&["forgum", "options", "scenery"])).unwrap();
     assert_eq!(a2.command, Command::List);
     assert!(matches!(
         cmd2,
@@ -561,19 +542,19 @@ fn options_table_renders_all_categories() {
 
 #[test]
 fn top_level_list_flag_and_category() {
-    let (a, _) = parse_args(argv(&["forgum-engine", "--list"])).unwrap();
+    let (a, _) = parse_args(argv(&["forgum", "--list"])).unwrap();
     assert_eq!(a.list.as_deref(), Some("all"));
 
-    let (a2, _) = parse_args(argv(&["forgum-engine", "--list", "animals"])).unwrap();
+    let (a2, _) = parse_args(argv(&["forgum", "--list", "animals"])).unwrap();
     assert_eq!(a2.list.as_deref(), Some("animals"));
 }
 
 #[test]
 fn typo_suggestions_produced_for_invalid_options() {
-    let err = parse_args(argv(&["forgum-engine", "renderr"])).unwrap_err();
+    let err = parse_args(argv(&["forgum", "renderr"])).unwrap_err();
     assert!(err.message.contains("Did you mean 'render'?"));
 
-    let err_opt = parse_args(argv(&["forgum-engine", "--animall"])).unwrap_err();
+    let err_opt = parse_args(argv(&["forgum", "--animall"])).unwrap_err();
     assert!(err_opt.message.contains("Did you mean '--animal'?"));
 
     let candidates = &["walk", "run", "fly", "float", "ember", "aurora"];
@@ -594,7 +575,7 @@ fn animal_signature_defaults_apply_automatically() {
     std::fs::write(&empty_cfg, "{}").unwrap();
 
     let (a, _) = parse_args(argv(&[
-        "forgum-engine",
+        "forgum",
         "--config",
         empty_cfg.to_str().unwrap(),
         "--animal",
@@ -619,7 +600,7 @@ fn dynamic_scenario_adaptation_adapts_road_mountain_and_motion() {
     // When environment is overridden to ocean for walking animal (tux):
     // road adapts to seabed, mountain to seamount, motion adapts to float (swimming)
     let (a, _) = parse_args(argv(&[
-        "forgum-engine",
+        "forgum",
         "--config",
         empty_cfg.to_str().unwrap(),
         "--animal",
@@ -1063,4 +1044,62 @@ fn diagnostic_error_recovery_unknown_subcommand_and_flags() {
     assert!(err_sub.message.contains("battle"));
     assert!(err_sub.message.contains("rps"));
     assert!(err_sub.message.contains("config"));
+}
+
+#[test]
+fn experimental_blitter_quarantine_enforcement() {
+    let tmp = tempfile::tempdir().unwrap();
+    let empty_cfg = tmp.path().join("config.json");
+    std::fs::write(&empty_cfg, "{}").unwrap();
+
+    // 1. Without --experimental-blitter, braille mode defaults to halfblock
+    let (a1, _) = parse_args(argv(&[
+        "forgum",
+        "--config",
+        empty_cfg.to_str().unwrap(),
+        "--render-mode",
+        "braille",
+    ]))
+    .unwrap();
+    assert!(!a1.experimental_blitter);
+    let cfg1 = build_scene_config(&a1).unwrap();
+    assert_eq!(cfg1.render_mode.as_deref(), Some("halfblock"));
+
+    // 2. Without --experimental-blitter, hybrid mode defaults to halfblock
+    let (a2, _) = parse_args(argv(&[
+        "forgum",
+        "--config",
+        empty_cfg.to_str().unwrap(),
+        "--render-mode",
+        "hybrid",
+    ]))
+    .unwrap();
+    let cfg2 = build_scene_config(&a2).unwrap();
+    assert_eq!(cfg2.render_mode.as_deref(), Some("halfblock"));
+
+    // 3. With --experimental-blitter, braille mode is preserved
+    let (a3, _) = parse_args(argv(&[
+        "forgum",
+        "--config",
+        empty_cfg.to_str().unwrap(),
+        "--experimental-blitter",
+        "--render-mode",
+        "braille",
+    ]))
+    .unwrap();
+    assert!(a3.experimental_blitter);
+    let cfg3 = build_scene_config(&a3).unwrap();
+    assert_eq!(cfg3.render_mode.as_deref(), Some("braille"));
+
+    // 4. Halfblock and ascii are standard baselines, requiring no opt-in flag
+    let (a4, _) = parse_args(argv(&[
+        "forgum",
+        "--config",
+        empty_cfg.to_str().unwrap(),
+        "--render-mode",
+        "halfblock",
+    ]))
+    .unwrap();
+    let cfg4 = build_scene_config(&a4).unwrap();
+    assert_eq!(cfg4.render_mode.as_deref(), Some("halfblock"));
 }

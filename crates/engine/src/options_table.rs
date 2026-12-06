@@ -909,22 +909,22 @@ pub fn render_options(category: &str) -> String {
             vec![
                 "ascii",
                 "1×1 Character Grid",
-                "Classic standard terminal monospace characters with maximum compatibility",
-            ],
-            vec![
-                "braille",
-                "2×4 Subpixel Dots (U+2800..U+28FF)",
-                "High-density mathematical curve plotting with sub-cell precision",
+                "Classic standard terminal monospace characters with maximum compatibility [Default Tier 4]",
             ],
             vec![
                 "half-block",
                 "1×2 Half Blocks (▀, ▄)",
-                "Sharp vertical 2× resolution rasterization with truecolor cell backgrounds",
+                "Sharp vertical 2× resolution rasterization with truecolor cell backgrounds [Default Tier 3]",
+            ],
+            vec![
+                "braille",
+                "2×4 Subpixel Dots (U+2800..U+28FF)",
+                "High-density mathematical curve plotting [QUARANTINED: requires --experimental-blitter]",
             ],
             vec![
                 "hybrid",
                 "Dynamic Liquid Hybrid",
-                "Adaptive sub-cell blending with run-length ANSI bandwidth compression",
+                "Adaptive sub-cell blending with run-length ANSI [QUARANTINED: requires --experimental-blitter]",
             ],
         ];
         out.push_str(&format_table(&rm_headers, &rm_rows));
@@ -1714,8 +1714,14 @@ pub fn render_help(category: Option<&str>) -> String {
             vec![
                 "render-mode <m>",
                 "--render-mode <m>",
-                "forgum --render-mode braille",
-                "Sub-cell rasterization mode: ascii, braille, half-block, hybrid.",
+                "forgum --render-mode half-block",
+                "Sub-cell rasterization mode: ascii, half-block (braille and hybrid require --experimental-blitter).",
+            ],
+            vec![
+                "experimental-blitter",
+                "--experimental-blitter",
+                "forgum --experimental-blitter --render-mode braille",
+                "Opt into experimental sub-cell glyph blitters (Braille 2x4, quadrants).",
             ],
             vec![
                 "banner",

@@ -4684,7 +4684,7 @@ pub fn complete_context(tokens: &[&str], current_word: &str) -> Vec<CompletionCa
     // Strip leading binary name if present
     if let Some(first) = filtered_tokens.first() {
         let clean = first.trim_end_matches(".exe");
-        if clean.ends_with("forgum") || clean.ends_with("forgum-engine") {
+        if clean.ends_with("forgum") {
             filtered_tokens.remove(0);
         }
     }

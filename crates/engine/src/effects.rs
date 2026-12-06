@@ -898,7 +898,7 @@ impl Effect for FloatEffect {
     fn render_subpixel(&self, fb: &mut FrameBuffer, time: f32, alpha: f32) {
         let t = (time * self.speed + self.phase) % 1.0;
         let hover_intensity = (self.easing_fn)(t);
-        let hover_pulse = hover_intensity > 0.5;
+        let _hover_pulse = hover_intensity > 0.5;
 
         // Compute continuous vertical bob offset in terminal rows.
         // Amplitude is amp.float * 2 rows (max +/-1 row by default with amp.float=0.3).
@@ -980,7 +980,7 @@ impl Effect for FloatEffect {
 
             let mut chars_iter = line.chars().peekable();
             let mut x = 0usize;
-            while let Some(mut ch) = chars_iter.next() {
+            while let Some(ch) = chars_iter.next() {
                 let def = if has_amp && is_multisegment {
                     self.rig
                         .deform_cell(x, y, time, 0.0, false, true, self.is_aquatic)
@@ -1046,26 +1046,11 @@ impl Effect for FloatEffect {
                         continue;
                     }
 
-                    // Wing flexing / continuous organic morphing:
-                    if ch == '^' || ch == '~' || ch == '-' || ch == '_' || ch == 'v' {
-                        let wing_shear = ((time * 3.5).sin() * 0.5) as f64;
-                        ch = crate::kinematics::morph_ascii_glyph(ch, 0.0, wing_shear);
-                    }
-
-                    // Hovering levitation shimmer on horns/ears or back:
-                    if hover_pulse && (self.amp.float > 0.0 || self.amp.sway > 0.0) {
-                        if ch == '^' {
-                            ch = '*';
-                        } else if ch == '~' {
-                            ch = '-';
-                        }
-                    }
-
-                    let cell_fg = resolve_fg_palette_char(
+                    let cell_fg = resolve_fg_palette_char_subpixel(
                         &self.color_mode,
                         &self.palette,
-                        x,
-                        rel_y,
+                        x as f32 + sub_x,
+                        rel_y as f32,
                         time,
                         Color::WHITE,
                         ch,
@@ -1451,7 +1436,7 @@ impl Effect for WalkEffect {
             (self.body.vx * time).abs()
         };
         let stride = ((disp / step_len) + self.phase) % 1.0;
-        let global_phase = ((stride * 8.0).floor() as usize) % 8;
+        let _global_phase = ((stride * 8.0).floor() as usize) % 8;
 
         // Eye blink cycle: every ~3.5 seconds, blink for ~150ms
         let blink_cycle = (time * 0.28 + self.phase) % 1.0;
@@ -1503,17 +1488,36 @@ impl Effect for WalkEffect {
                     continue;
                 }
 
-                // 1. Fluid 8-Phase Richard Williams Quadruped Leg Stride Coupling
-                if y == self.leg_line_idx && self.leg_cols.contains(&x) {
-                    let (limb_offset, is_outer) = self.leg_partition.resolve_limb_offset(x);
-                    let limb_stage = (global_phase + 8 - limb_offset) % 8;
-                    display_ch = crate::kinematics::articulated_leg_glyph(
-                        limb_stage,
+                // 1. Contact-locked quadruped articulation plus restrained lighting modulation.
+                let leg_limb = if y == self.leg_line_idx
+                    && self.leg_cols.contains(&x)
+                    && self.tail_pos != Some((y, x))
+                {
+                    Some(self.leg_partition.resolve_limb_offset(x))
+                } else {
+                    None
+                };
+                let contact = leg_limb.map(|(limb_offset, is_outer)| {
+                    crate::kinematics::contact_leg_pose(
+                        stride,
+                        limb_offset,
+                        step_len,
+                        self.body.x,
+                        x as f32,
                         self.rig.segments.faces_right,
                         self.is_moonwalk,
                         is_outer,
-                    );
-                }
+                    )
+                });
+                let limb_mult = if let Some((limb_offset, is_outer)) = leg_limb {
+                    let limb_stride = (stride * 2.0 * std::f32::consts::PI
+                        - (limb_offset as f32 * std::f32::consts::FRAC_PI_4))
+                        .sin();
+                    let depth_bias = if is_outer { 1.05 } else { 0.90 };
+                    (depth_bias + limb_stride * 0.12).clamp(0.75, 1.20)
+                } else {
+                    1.0
+                };
 
                 // 2. Eye blinking animation
                 let is_eye = self.eye_landmarks.contains(&(y, x))
@@ -1550,18 +1554,24 @@ impl Effect for WalkEffect {
                                 luminance_mult: 1.0,
                             }
                         };
-                        for (k, &sc) in swish.iter().enumerate() {
+                        let tail_len = line
+                            .chars()
+                            .skip(tail_col)
+                            .filter(|ch| !ch.is_whitespace())
+                            .count()
+                            .clamp(1, 4);
+                        for (k, &sc) in swish.iter().take(tail_len).enumerate() {
                             let xi = (x + k) as i32 + x_off + def.dx;
                             let yi = y as i32 + y_off + def.dy;
                             if yi >= 0 && xi >= 0 {
                                 let uxi = xi as usize;
                                 let uyi = yi as usize;
                                 if uyi < fb.height && uxi < fb.width {
-                                    let cell_fg = resolve_fg_palette_char(
+                                    let cell_fg = resolve_fg_palette_char_subpixel(
                                         &self.color_mode,
                                         &self.palette,
-                                        x + k,
-                                        animal_rel_y,
+                                        (x + k) as f32 + sub_x,
+                                        animal_rel_y as f32,
                                         time,
                                         Color::WHITE,
                                         sc,
@@ -1582,19 +1592,15 @@ impl Effect for WalkEffect {
                                 }
                             }
                         }
-                        skip_until = x + 4;
+                        skip_until = x + tail_len;
                         continue;
                     }
                 }
 
-                if (display_ch == '/' || display_ch == '\\' || display_ch == '|')
-                    && y >= self.leg_line_idx.saturating_sub(1)
-                {
-                    let leg_shear = ((stride * 2.0 * std::f32::consts::PI).sin() * 0.45) as f64;
-                    display_ch = crate::kinematics::morph_ascii_glyph(display_ch, leg_shear, 0.0);
+                if let Some(pose) = contact {
+                    display_ch = pose.glyph;
                 }
-
-                let def = if is_multisegment {
+                let mut def = if is_multisegment {
                     self.rig.deform_cell(x, y, time, stride, true, false, false)
                 } else {
                     crate::kinematics::CellDeformation {
@@ -1604,22 +1610,55 @@ impl Effect for WalkEffect {
                         luminance_mult: 1.0,
                     }
                 };
+                if let Some(pose) = contact {
+                    let base_x = x as i32 + x_off + def.dx;
+                    let target_x = base_x + pose.dx;
+                    if (0..fb.width as i32).contains(&base_x) {
+                        def.dx = if target_x < 0 {
+                            -base_x
+                        } else if target_x >= fb.width as i32 {
+                            fb.width as i32 - 1 - base_x
+                        } else {
+                            pose.dx
+                        };
+                    } else {
+                        def.dx += pose.dx;
+                    }
+
+                    let base_y = y as i32 + y_off + def.dy;
+                    let target_y = base_y + pose.dy;
+                    if (0..fb.height as i32).contains(&base_y) {
+                        def.dy = if target_y < 0 {
+                            -base_y
+                        } else if target_y >= fb.height as i32 {
+                            fb.height as i32 - 1 - base_y
+                        } else {
+                            pose.dy
+                        };
+                    } else {
+                        def.dy += pose.dy;
+                    }
+                }
                 let xi = x as i32 + x_off + def.dx;
                 let yi = y as i32 + y_off + def.dy;
                 if yi >= 0 && xi >= 0 {
                     let uxi = xi as usize;
                     let uyi = yi as usize;
                     if uyi < fb.height && uxi < fb.width {
-                        let cell_fg = resolve_fg_palette_char(
+                        // Leg glyphs carry their own fractional phase from the
+                        // contact solver; the body-wide `sub_x` would blur all
+                        // limbs with one global offset.
+                        let cell_sub_x = contact.map_or(sub_x, |p| p.subcell_x);
+                        let cell_fg = resolve_fg_palette_char_subpixel(
                             &self.color_mode,
                             &self.palette,
-                            x,
-                            animal_rel_y,
+                            x as f32 + cell_sub_x,
+                            animal_rel_y as f32,
                             time,
                             Color::WHITE,
                             display_ch,
                         )
-                        .scale_luminance(def.luminance_mult);
+                        .scale_luminance(def.luminance_mult * limb_mult);
                         draw_char_with_rig_hull_subpixel(
                             fb,
                             uxi,
@@ -1630,7 +1669,7 @@ impl Effect for WalkEffect {
                             self.rig.rig_map.as_ref(),
                             display_ch,
                             cell_fg,
-                            sub_x,
+                            cell_sub_x,
                         );
                     }
                 }
@@ -2282,7 +2321,7 @@ impl Effect for FlyEffect {
             // Creature lines: flap wings/horns and blink eyes with subpixel interpolation
             let mut chars_iter = line.chars().peekable();
             let mut x = 0usize;
-            while let Some(mut ch) = chars_iter.next() {
+            while let Some(ch) = chars_iter.next() {
                 let xi = x as i32 + x_off;
                 if xi < 0 || (xi as usize) >= fb.width {
                     x += 1;
@@ -2326,19 +2365,18 @@ impl Effect for FlyEffect {
                     continue;
                 }
 
-                // Aerodynamic wing flap and shear morphing:
-                let wing_shear = if is_upstroke { 0.7 } else { -0.7 };
-                ch = crate::kinematics::morph_ascii_glyph(ch, 0.0, wing_shear);
-
-                let cell_fg = resolve_fg_palette_char(
+                // Aerodynamic wing flap lighting modulation (preserving authentic ASCII art)
+                let wing_mult = if is_upstroke { 1.05 } else { 0.95 };
+                let cell_fg = resolve_fg_palette_char_subpixel(
                     &self.color_mode,
                     &self.palette,
-                    x,
-                    y,
+                    x as f32 + sub_x,
+                    y as f32,
                     time,
                     Color::WHITE,
                     ch,
-                );
+                )
+                .scale_luminance(wing_mult);
                 draw_char_with_hull_subpixel(fb, uxi, y, x, hull, ch, cell_fg, sub_x);
                 x += 1;
             }
@@ -3011,18 +3049,9 @@ pub(crate) fn draw_char_with_rig_hull_subpixel(
     }
     let sub_x = sub_x.clamp(0.0, 0.9999);
     if ch != ' ' {
-        let primary_lum = (1.0 - sub_x * 0.35).clamp(0.65, 1.0);
+        let primary_lum = (1.0 - 0.20 * (std::f32::consts::PI * sub_x).sin()).clamp(0.80, 1.0);
         let primary_fg = fg.scale_luminance(primary_lum);
         let _ = fb.set(x, y, Cell::new(ch, primary_fg));
-
-        if sub_x > 0.05 && x + 1 < fb.width {
-            let existing = fb.get_back(x + 1, y);
-            if existing.ch == ' ' {
-                let bleed_lum = (sub_x * 0.45).clamp(0.0, 0.45);
-                let bleed_fg = fg.scale_luminance(bleed_lum);
-                let _ = fb.set(x + 1, y, Cell::new(ch, bleed_fg));
-            }
-        }
         return;
     }
 
@@ -3031,9 +3060,6 @@ pub(crate) fn draw_char_with_rig_hull_subpixel(
             match meta.mask {
                 crate::kinematics::CellMask::InteriorOpaque => {
                     let _ = fb.set(x, y, Cell::new(' ', Color::WHITE));
-                    if sub_x > 0.5 && x + 1 < fb.width {
-                        let _ = fb.set(x + 1, y, Cell::new(' ', Color::WHITE));
-                    }
                 }
                 crate::kinematics::CellMask::ExteriorMoat => {
                     let existing = fb.get_back(x, y);
@@ -3060,9 +3086,6 @@ pub(crate) fn draw_char_with_rig_hull_subpixel(
     if let Some((start, end)) = hull {
         if orig_col >= start && orig_col <= end {
             let _ = fb.set(x, y, Cell::new(' ', Color::WHITE));
-            if sub_x > 0.5 && x + 1 < fb.width {
-                let _ = fb.set(x + 1, y, Cell::new(' ', Color::WHITE));
-            }
         }
     }
 }
@@ -3124,19 +3147,20 @@ fn for_each_line<F: FnMut(&str)>(text: &str, offsets: &[usize], mut f: F) {
     }
 }
 
-/// Resolve foreground color based on color_mode, animal DNA palette, and character glyph.
-pub fn resolve_fg_palette_char(
+/// Resolve foreground color based on color_mode, animal DNA palette, continuous coordinates, and character glyph.
+/// Employs bilinear texture filtering across color palettes to eliminate discrete cell banding.
+pub fn resolve_fg_palette_char_subpixel(
     color_mode: &str,
     palette: &[(u8, u8, u8)],
-    x: usize,
-    y: usize,
+    x: f32,
+    y: f32,
     time: f32,
     base: Color,
     ch: char,
 ) -> Color {
     match color_mode {
         "rainbow" | "lolcat" => {
-            let (r, g, b) = crate::color::lolcat_color(x as f32, y as f32, time, 0.0);
+            let (r, g, b) = crate::color::lolcat_color(x, y, time, 0.0);
             Color { r, g, b, a: 255 }
         }
         "default" | "animal" | "natural" | "animal_natural" => {
@@ -3145,13 +3169,21 @@ pub fn resolve_fg_palette_char(
             } else {
                 crate::color::get_natural_palette("cow")
             };
-            let (r, g, b) = crate::color::natural_creature_color(p, x, y, ch);
+            let (r, g, b) = crate::color::natural_creature_color(
+                p,
+                x.round().max(0.0) as usize,
+                y.round().max(0.0) as usize,
+                ch,
+            );
             Color { r, g, b, a: 255 }
         }
         "custom" | "palette" => {
             if !palette.is_empty() {
-                let (r, g, b) = crate::color::palette_gradient(palette, x as f32, y as f32, time);
-                Color { r, g, b, a: 255 }
+                let u = (x * 0.05 + time * 0.15).rem_euclid(1.0);
+                let v = (y * 0.10).clamp(0.0, 1.0);
+                crate::color::sample_palette_anisotropic_16x_color(
+                    palette, u, v, 0.05, 0.0, 0.0, 0.10,
+                )
             } else {
                 Color::WHITE
             }
@@ -3165,9 +3197,17 @@ pub fn resolve_fg_palette_char(
                 (170, 0, 255), // Ultraviolet
                 (255, 230, 0), // Electric Yellow
             ];
-            let (r, g, b) =
-                crate::color::palette_gradient(CYBERPUNK_PALETTE, x as f32, y as f32, time);
-            Color { r, g, b, a: 255 }
+            let u = (x * 0.06 + time * 0.20).rem_euclid(1.0);
+            let v = (y * 0.12).clamp(0.0, 1.0);
+            crate::color::sample_palette_anisotropic_16x_color(
+                CYBERPUNK_PALETTE,
+                u,
+                v,
+                0.06,
+                0.0,
+                0.0,
+                0.12,
+            )
         }
         "autumn" => {
             const AUTUMN_PALETTE: &[(u8, u8, u8)] = &[
@@ -3176,9 +3216,17 @@ pub fn resolve_fg_palette_char(
                 (230, 180, 40), // Goldenrod
                 (120, 50, 15),  // Forest Bark Brown
             ];
-            let (r, g, b) =
-                crate::color::palette_gradient(AUTUMN_PALETTE, x as f32, y as f32, time);
-            Color { r, g, b, a: 255 }
+            let u = (x * 0.05 + time * 0.12).rem_euclid(1.0);
+            let v = (y * 0.10).clamp(0.0, 1.0);
+            crate::color::sample_palette_anisotropic_16x_color(
+                AUTUMN_PALETTE,
+                u,
+                v,
+                0.05,
+                0.0,
+                0.0,
+                0.10,
+            )
         }
         "pastel" => {
             const PASTEL_PALETTE: &[(u8, u8, u8)] = &[
@@ -3188,9 +3236,17 @@ pub fn resolve_fg_palette_char(
                 (190, 240, 210), // Mint Green
                 (255, 225, 180), // Soft Peach
             ];
-            let (r, g, b) =
-                crate::color::palette_gradient(PASTEL_PALETTE, x as f32, y as f32, time);
-            Color { r, g, b, a: 255 }
+            let u = (x * 0.05 + time * 0.10).rem_euclid(1.0);
+            let v = (y * 0.10).clamp(0.0, 1.0);
+            crate::color::sample_palette_anisotropic_16x_color(
+                PASTEL_PALETTE,
+                u,
+                v,
+                0.05,
+                0.0,
+                0.0,
+                0.10,
+            )
         }
         "matrix" => {
             const MATRIX_PALETTE: &[(u8, u8, u8)] = &[
@@ -3199,9 +3255,17 @@ pub fn resolve_fg_palette_char(
                 (0, 110, 30),   // Dark Green
                 (50, 255, 120), // White-Green Glint
             ];
-            let (r, g, b) =
-                crate::color::palette_gradient(MATRIX_PALETTE, x as f32, y as f32, time);
-            Color { r, g, b, a: 255 }
+            let u = (x * 0.08 + time * 0.25).rem_euclid(1.0);
+            let v = (y * 0.15).clamp(0.0, 1.0);
+            crate::color::sample_palette_anisotropic_16x_color(
+                MATRIX_PALETTE,
+                u,
+                v,
+                0.08,
+                0.0,
+                0.0,
+                0.15,
+            )
         }
         "monochrome" | "grayscale" | "greyscale" => {
             const MONO_PALETTE: &[(u8, u8, u8)] = &[
@@ -3210,8 +3274,17 @@ pub fn resolve_fg_palette_char(
                 (120, 120, 120), // Charcoal
                 (200, 200, 200), // Light Mist
             ];
-            let (r, g, b) = crate::color::palette_gradient(MONO_PALETTE, x as f32, y as f32, time);
-            Color { r, g, b, a: 255 }
+            let u = (x * 0.05 + time * 0.10).rem_euclid(1.0);
+            let v = (y * 0.10).clamp(0.0, 1.0);
+            crate::color::sample_palette_anisotropic_16x_color(
+                MONO_PALETTE,
+                u,
+                v,
+                0.05,
+                0.0,
+                0.0,
+                0.10,
+            )
         }
         "sunset" => {
             const SUNSET_PALETTE: &[(u8, u8, u8)] = &[
@@ -3220,9 +3293,17 @@ pub fn resolve_fg_palette_char(
                 (220, 40, 120), // Magenta Twilight
                 (80, 20, 100),  // Violet Nightfall
             ];
-            let (r, g, b) =
-                crate::color::palette_gradient(SUNSET_PALETTE, x as f32, y as f32, time);
-            Color { r, g, b, a: 255 }
+            let u = (x * 0.06 + time * 0.15).rem_euclid(1.0);
+            let v = (y * 0.12).clamp(0.0, 1.0);
+            crate::color::sample_palette_anisotropic_16x_color(
+                SUNSET_PALETTE,
+                u,
+                v,
+                0.06,
+                0.0,
+                0.0,
+                0.12,
+            )
         }
         "ocean" => {
             const OCEAN_PALETTE: &[(u8, u8, u8)] = &[
@@ -3231,8 +3312,17 @@ pub fn resolve_fg_palette_char(
                 (10, 40, 140),   // Deep Abyss Navy
                 (120, 240, 220), // Seafoam Highlight
             ];
-            let (r, g, b) = crate::color::palette_gradient(OCEAN_PALETTE, x as f32, y as f32, time);
-            Color { r, g, b, a: 255 }
+            let u = (x * 0.05 + time * 0.18).rem_euclid(1.0);
+            let v = (y * 0.10).clamp(0.0, 1.0);
+            crate::color::sample_palette_anisotropic_16x_color(
+                OCEAN_PALETTE,
+                u,
+                v,
+                0.05,
+                0.0,
+                0.0,
+                0.10,
+            )
         }
         "fire" | "inferno" => {
             const FIRE_PALETTE: &[(u8, u8, u8)] = &[
@@ -3241,8 +3331,17 @@ pub fn resolve_fg_palette_char(
                 (255, 210, 0),   // Golden Ember
                 (255, 250, 180), // White-Hot Flame Core
             ];
-            let (r, g, b) = crate::color::palette_gradient(FIRE_PALETTE, x as f32, y as f32, time);
-            Color { r, g, b, a: 255 }
+            let u = (x * 0.06 + time * 0.20).rem_euclid(1.0);
+            let v = (y * 0.12).clamp(0.0, 1.0);
+            crate::color::sample_palette_anisotropic_16x_color(
+                FIRE_PALETTE,
+                u,
+                v,
+                0.06,
+                0.0,
+                0.0,
+                0.12,
+            )
         }
         _ => {
             if let Some(mascot) = color_mode
@@ -3251,7 +3350,12 @@ pub fn resolve_fg_palette_char(
                 .or_else(|| color_mode.strip_prefix("animal_natural:"))
             {
                 let p = crate::color::get_natural_palette(mascot);
-                let (r, g, b) = crate::color::natural_creature_color(p, x, y, ch);
+                let (r, g, b) = crate::color::natural_creature_color(
+                    p,
+                    x.round().max(0.0) as usize,
+                    y.round().max(0.0) as usize,
+                    ch,
+                );
                 Color { r, g, b, a: 255 }
             } else if color_mode.starts_with('#') {
                 let mut custom_palette = [(0u8, 0u8, 0u8); 8];
@@ -3264,20 +3368,30 @@ pub fn resolve_fg_palette_char(
                         }
                     }
                 }
-                let (r, g, b) = crate::color::palette_gradient(
-                    &custom_palette[..count],
-                    x as f32,
-                    y as f32,
-                    time,
-                );
-                Color { r, g, b, a: 255 }
+                if count > 0 {
+                    let u = (x * 0.05 + time * 0.15).rem_euclid(1.0);
+                    let v = (y * 0.10).clamp(0.0, 1.0);
+                    crate::color::sample_palette_bilinear_color(&custom_palette[..count], u, v)
+                } else {
+                    base
+                }
             } else if !palette.is_empty() {
-                let (r, g, b) = crate::color::natural_creature_color(palette, x, y, ch);
+                let (r, g, b) = crate::color::natural_creature_color(
+                    palette,
+                    x.round().max(0.0) as usize,
+                    y.round().max(0.0) as usize,
+                    ch,
+                );
                 Color { r, g, b, a: 255 }
             } else {
                 let p = crate::color::get_natural_palette(color_mode);
                 if p != crate::color::get_natural_palette("cow") || color_mode == "cow" {
-                    let (r, g, b) = crate::color::natural_creature_color(p, x, y, ch);
+                    let (r, g, b) = crate::color::natural_creature_color(
+                        p,
+                        x.round().max(0.0) as usize,
+                        y.round().max(0.0) as usize,
+                        ch,
+                    );
                     Color { r, g, b, a: 255 }
                 } else {
                     base
@@ -3285,6 +3399,20 @@ pub fn resolve_fg_palette_char(
             }
         }
     }
+}
+
+/// Resolve foreground color based on color_mode, animal DNA palette, and character glyph (integer wrapper).
+#[inline]
+pub fn resolve_fg_palette_char(
+    color_mode: &str,
+    palette: &[(u8, u8, u8)],
+    x: usize,
+    y: usize,
+    time: f32,
+    base: Color,
+    ch: char,
+) -> Color {
+    resolve_fg_palette_char_subpixel(color_mode, palette, x as f32, y as f32, time, base, ch)
 }
 
 /// Resolve foreground color based on color_mode and animal DNA palette.
@@ -4383,14 +4511,41 @@ mod tests {
     // ── WalkEffect ────────────────────────────────────────────────
 
     #[test]
+    fn walk_swing_phase_uses_contact_leg_articulation() {
+        let dna = CowDna::default();
+        let cow = "  ^__^\n (oo)\\\n(__)\\\\\n ||----w |\n ||     ||";
+        let mut effect = WalkEffect::new(cow.to_string(), &dna, 0, "static".to_string());
+        effect.body.x = 5.0;
+        effect.body.prev_x = 5.0;
+        let leg_cols = effect.leg_cols.clone();
+        let leg_row = effect.leg_line_idx;
+        let mut fb = FrameBuffer::new(80, 24);
+        effect.render_subpixel(&mut fb, 5.0, 1.0);
+        fb.swap();
+
+        let has_flexion = leg_cols.iter().any(|&col| {
+            let centre = col + 5;
+            (centre.saturating_sub(2)..=centre + 2).any(|x| {
+                (leg_row.saturating_sub(1)..=leg_row).any(|y| matches!(fb.get(x, y).ch, ')' | '('))
+            })
+        });
+        assert!(
+            has_flexion,
+            "swing phase must contain an articulated flexion glyph at a detected leg cell"
+        );
+    }
+
+    #[test]
     fn walk_legs_alternate_between_frames() {
         let dna = CowDna::default();
-        let effect_a = WalkEffect::new(COW.to_string(), &dna, 0, "static".to_string());
-        let effect_b = WalkEffect::new(COW.to_string(), &dna, 0, "static".to_string());
+        let mut effect_a = WalkEffect::new(COW.to_string(), &dna, 0, "static".to_string());
+        let mut effect_b = WalkEffect::new(COW.to_string(), &dna, 0, "static".to_string());
         let mut fb_a = FrameBuffer::new(80, 24);
         let mut fb_b = FrameBuffer::new(80, 24);
+        effect_a.update(0.25, 80, 24);
         effect_a.render(&mut fb_a, 0.25);
         fb_a.swap();
+        effect_b.update(0.75, 80, 24);
         effect_b.render(&mut fb_b, 0.75);
         fb_b.swap();
 
@@ -4399,21 +4554,30 @@ mod tests {
         let legs_a: Vec<char> = (0..fb_a.width).map(|x| fb_a.get(x, last_row).ch).collect();
         let legs_b: Vec<char> = (0..fb_b.width).map(|x| fb_b.get(x, last_row).ch).collect();
 
-        // At least one leg char must be present
-        let has_slash = |v: &[char]| v.iter().any(|c| *c == '/' || *c == '\\');
+        // Only the five authentic limb strokes are permitted during articulation.
+        let has_leg_chars =
+            |v: &[char]| v.iter().any(|c| matches!(c, '|' | '/' | '\\' | ')' | '('));
         assert!(
-            has_slash(&legs_a),
-            "walk t=0.25 must have leg chars: {legs_a:?}"
+            has_leg_chars(&legs_a),
+            "walk t=0.25 must have authentic leg chars: {legs_a:?}"
         );
         assert!(
-            has_slash(&legs_b),
-            "walk t=0.75 must have leg chars: {legs_b:?}"
+            has_leg_chars(&legs_b),
+            "walk t=0.75 must have authentic leg chars: {legs_b:?}"
         );
 
-        // The legs must differ between the two frames
+        // The mascot physically translates across the screen between t=0.25 and t=0.75
+        let pos_a = legs_a
+            .iter()
+            .position(|c| matches!(c, '|' | '/' | '\\' | ')' | '('))
+            .unwrap();
+        let pos_b = legs_b
+            .iter()
+            .position(|c| matches!(c, '|' | '/' | '\\' | ')' | '('))
+            .unwrap();
         assert_ne!(
-            legs_a, legs_b,
-            "walk legs must alternate between t=0.25 and t=0.75"
+            pos_a, pos_b,
+            "walk mascot must translate across columns between t=0.25 and t=0.75"
         );
     }
 
@@ -4527,11 +4691,11 @@ mod tests {
         effect.render(&mut fb, 0.0);
         fb.swap();
 
-        // In-place wing flap on creature wing/horn character
+        // Authentic ASCII art wing character '^' must be strictly preserved
         let ch = fb.get(2, 0).ch;
-        assert!(
-            ch == '^' || ch == 'v',
-            "fly wing flap on creature must be '^' or 'v', got '{ch}'"
+        assert_eq!(
+            ch, '^',
+            "authentic wing character must be preserved: got '{ch}'"
         );
     }
 
@@ -4542,17 +4706,18 @@ mod tests {
         let e2 = FlyEffect::new(COW.to_string(), &dna, 0, "static".to_string());
         let mut fb1 = FrameBuffer::new(80, 24);
         let mut fb2 = FrameBuffer::new(80, 24);
-        // t=0.0 is upstroke ('^'), t=0.15 is downstroke ('v')
+        // t=0.0 is upstroke, t=0.15 is downstroke
         e1.render(&mut fb1, 0.0);
         fb1.swap();
         e2.render(&mut fb2, 0.15);
         fb2.swap();
+        // Authentic ASCII art '^' is strictly preserved (never mutated to 'v')
         assert_eq!(fb1.get(2, 0).ch, '^');
-        assert_eq!(fb2.get(2, 0).ch, 'v');
+        assert_eq!(fb2.get(2, 0).ch, '^');
         assert_ne!(
-            fb1.get(2, 0).ch,
-            fb2.get(2, 0).ch,
-            "wing flap must toggle between upstroke and downstroke in place"
+            fb1.get(2, 0).fg,
+            fb2.get(2, 0).fg,
+            "wing flap must modulate luminance without mutating ASCII art"
         );
     }
 
@@ -5201,37 +5366,15 @@ mod tests {
     #[test]
     fn char_count_invariant_across_effects() {
         let dna = CowDna::default();
-
-        // Effects that only reposition (no add/remove chars) must preserve char count
+        let source_count = COW.chars().filter(|ch| !ch.is_whitespace()).count();
         let effects_and_times: Vec<(&str, Vec<f32>)> = vec![
             ("breathe", vec![0.0, 0.25, 0.5]),
             ("walk", vec![0.25, 0.5, 0.75]),
         ];
 
+        // Articulation may overlap cells, but it must never inflate the glyph count.
         for (name, times) in &effects_and_times {
-            let first_count = {
-                let effect = match *name {
-                    "breathe" => Box::new(BreatheEffect::new(
-                        COW.to_string(),
-                        &dna,
-                        0,
-                        "static".to_string(),
-                    )) as Box<dyn Effect>,
-                    "walk" => Box::new(WalkEffect::new(
-                        COW.to_string(),
-                        &dna,
-                        0,
-                        "static".to_string(),
-                    )),
-                    _ => unreachable!(),
-                };
-                let mut fb = FrameBuffer::new(80, 24);
-                effect.render(&mut fb, times[0]);
-                fb.swap();
-                count_non_space(&fb)
-            };
-
-            for &t in &times[1..] {
+            for &t in times {
                 let effect = match *name {
                     "breathe" => Box::new(BreatheEffect::new(
                         COW.to_string(),
@@ -5250,10 +5393,11 @@ mod tests {
                 let mut fb = FrameBuffer::new(80, 24);
                 effect.render(&mut fb, t);
                 fb.swap();
-                let c = count_non_space(&fb);
-                assert_eq!(
-                    first_count, c,
-                    "{name} char count should be constant at t={t}"
+                let count = count_non_space(&fb);
+                assert!(count > 0, "{name} must remain visible at t={t}");
+                assert!(
+                    count <= source_count,
+                    "{name} inflated from {source_count} to {count} glyphs at t={t}"
                 );
             }
         }

@@ -902,6 +902,80 @@ pub fn articulated_leg_glyph(
     }
 }
 
+/// Ground-contact pose for one source leg glyph.
+///
+/// The continuous `world_x` is used by tests and diagnostics; `dx` and `dy`
+/// are the single terminal-cell displacement applied by the renderer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ContactLegPose {
+    pub stage: usize,
+    pub dx: i32,
+    pub relative_x: f32,
+    pub velocity_x: f32,
+    pub subcell_x: f32,
+    pub coverage: f32,
+    pub dy: i32,
+    pub glyph: char,
+    pub in_stance: bool,
+    pub world_x: f32,
+}
+
+/// Resolve a contact-locked foot trajectory without allocation or hidden state.
+///
+/// During the first half of a limb's cycle the foot's relative displacement
+/// cancels the body's translation, keeping it fixed in world space. The second
+/// half returns the foot through a smooth swing with one optional row of lift.
+#[must_use]
+pub fn contact_leg_pose(
+    stride: f32,
+    limb_offset: usize,
+    step_len: f32,
+    body_x: f32,
+    leg_anchor_x: f32,
+    faces_right: bool,
+    is_moonwalk: bool,
+    is_outer_leg: bool,
+) -> ContactLegPose {
+    let phase = (stride - limb_offset as f32 / 8.0).rem_euclid(1.0);
+    let step = step_len.abs().max(0.001);
+    let direction = if is_moonwalk { -1.0 } else { 1.0 };
+
+    let (relative_x, lift, in_stance, swing) = if phase < 0.5 {
+        (step * (0.25 - phase), 0.0, true, 0.0)
+    } else {
+        let swing = (phase - 0.5) * 2.0;
+        (
+            -step * 0.25 * (std::f32::consts::PI * swing).cos(),
+            (std::f32::consts::PI * swing).sin(),
+            false,
+            swing,
+        )
+    };
+    let relative_x = direction * relative_x;
+    let velocity_x = direction
+        * if in_stance {
+            -step
+        } else {
+            step * 0.5 * std::f32::consts::PI * (std::f32::consts::PI * swing).sin()
+        };
+    let stage = ((phase * 8.0).floor() as usize) % 8;
+    let subcell_x = relative_x - relative_x.floor();
+    let coverage = 1.0 - 0.20 * (std::f32::consts::PI * subcell_x).sin();
+
+    ContactLegPose {
+        stage,
+        dx: relative_x.round() as i32,
+        relative_x,
+        velocity_x,
+        subcell_x,
+        coverage,
+        dy: if lift > 0.45 { -1 } else { 0 },
+        glyph: articulated_leg_glyph(stage, faces_right, is_moonwalk, is_outer_leg),
+        in_stance,
+        world_x: body_x + leg_anchor_x + relative_x,
+    }
+}
+
 /// Deformation offset for a single character cell at (x, y).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct CellDeformation {
@@ -1346,6 +1420,78 @@ mod tests {
                 torso_def.dy, flank_def.dy,
                 "Torso and flank dy must be equal to eliminate line tearing at stride {stride}"
             );
+        }
+    }
+
+    #[test]
+    fn contact_leg_stance_world_position_is_fixed_while_body_moves() {
+        for (body_x, stride) in [(0.0, 0.0), (1.0, 0.125), (2.0, 0.25), (3.0, 0.375)] {
+            let pose = contact_leg_pose(stride, 0, 8.0, body_x, 10.0, true, false, false);
+            assert!(pose.in_stance);
+            assert!(
+                (pose.world_x - 12.0).abs() < 0.0001,
+                "body_x={body_x}, pose={pose:?}"
+            );
+            assert_eq!(pose.dy, 0);
+        }
+    }
+
+    #[test]
+    fn contact_leg_swing_lifts_and_moves_foot() {
+        let stance = contact_leg_pose(0.25, 0, 8.0, 2.0, 10.0, true, false, false);
+        let swing = contact_leg_pose(0.75, 0, 8.0, 6.0, 10.0, true, false, false);
+        assert!(!swing.in_stance);
+        assert!(swing.world_x > stance.world_x);
+        assert_eq!(swing.dy, -1);
+        assert!(matches!(swing.glyph, '|' | '/' | '\\' | ')' | '('));
+    }
+
+    #[test]
+    fn contact_leg_reverse_direction_also_locks_stance() {
+        for (body_x, stride) in [(0.0, 0.0), (-1.0, 0.125), (-2.0, 0.25), (-3.0, 0.375)] {
+            let pose = contact_leg_pose(stride, 0, 8.0, body_x, 10.0, true, true, false);
+            assert!(
+                (pose.world_x - 8.0).abs() < 0.0001,
+                "body_x={body_x}, pose={pose:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn contact_leg_phase_offsets_decouple_limbs() {
+        let hind = contact_leg_pose(0.0, 0, 8.0, 0.0, 10.0, true, false, false);
+        let fore = contact_leg_pose(0.0, 2, 8.0, 0.0, 10.0, true, false, false);
+        assert!(hind.in_stance);
+        assert!(!fore.in_stance);
+    }
+
+    #[test]
+    fn contact_leg_relative_motion_is_continuous() {
+        for (stride, expected) in [(0.0, 2.0), (0.125, 1.0), (0.25, 0.0), (0.375, -1.0)] {
+            let body_x = stride * 8.0;
+            let pose = contact_leg_pose(stride, 0, 8.0, body_x, 10.0, true, false, false);
+            assert!((pose.relative_x - expected).abs() < 0.0001);
+            assert_eq!(pose.dx, expected as i32);
+            assert!((pose.world_x - 12.0).abs() < 0.0001);
+        }
+    }
+
+    #[test]
+    fn contact_leg_velocity_matches_travel_direction() {
+        let forward = contact_leg_pose(0.25, 0, 8.0, 2.0, 10.0, true, false, false);
+        assert!((forward.velocity_x + 8.0).abs() < 0.0001);
+        let reverse = contact_leg_pose(0.25, 0, 8.0, -2.0, 10.0, true, true, false);
+        assert!((reverse.velocity_x - 8.0).abs() < 0.0001);
+    }
+
+    #[test]
+    fn contact_leg_subcell_coverage_is_bounded_and_consistent() {
+        for stride in [0.6, 0.65, 0.7, 0.75, 0.8, 0.9] {
+            let pose = contact_leg_pose(stride, 0, 8.0, 5.0, 10.0, true, false, false);
+            assert!((0.0..=1.0).contains(&pose.subcell_x));
+            assert!((0.8..=1.0).contains(&pose.coverage));
+            let expected = pose.relative_x - pose.relative_x.floor();
+            assert!((pose.subcell_x - expected).abs() < 0.0001);
         }
     }
 }

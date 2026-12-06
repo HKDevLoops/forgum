@@ -437,6 +437,23 @@ impl SubCellMode {
             _ => Self::Ascii1x1,
         }
     }
+
+    /// Safely resolves sub-cell mode enforcing quarantine when experimental blitters are not opted into.
+    #[must_use]
+    pub fn parse_safe(s: &str, experimental_blitter: bool) -> Self {
+        let mode = Self::parse(s);
+        if mode.is_experimental() && !experimental_blitter {
+            Self::HalfBlock1x2
+        } else {
+            mode
+        }
+    }
+
+    /// Indicates whether this blitter is in quarantine.
+    #[must_use]
+    pub const fn is_experimental(self) -> bool {
+        matches!(self, Self::Braille2x4 | Self::HybridLiquid)
+    }
 }
 
 /// High-resolution sub-cell canvas rasterizer.
@@ -1269,5 +1286,49 @@ mod tests {
         assert_eq!(cell.ch, '▀');
         assert_eq!(cell.fg, Color::rgb(0, 255, 0));
         assert_eq!(cell.bg, Color::TRANSPARENT);
+    }
+
+    #[test]
+    fn subcell_mode_quarantine_enforcement() {
+        assert!(SubCellMode::Braille2x4.is_experimental());
+        assert!(SubCellMode::HybridLiquid.is_experimental());
+        assert!(!SubCellMode::HalfBlock1x2.is_experimental());
+        assert!(!SubCellMode::Ascii1x1.is_experimental());
+
+        // Without experimental opt-in, braille and hybrid fallback to HalfBlock1x2
+        assert_eq!(
+            SubCellMode::parse_safe("braille", false),
+            SubCellMode::HalfBlock1x2
+        );
+        assert_eq!(
+            SubCellMode::parse_safe("2x4", false),
+            SubCellMode::HalfBlock1x2
+        );
+        assert_eq!(
+            SubCellMode::parse_safe("hybrid", false),
+            SubCellMode::HalfBlock1x2
+        );
+        assert_eq!(
+            SubCellMode::parse_safe("liquid", false),
+            SubCellMode::HalfBlock1x2
+        );
+
+        // With experimental opt-in, original modes are preserved
+        assert_eq!(
+            SubCellMode::parse_safe("braille", true),
+            SubCellMode::Braille2x4
+        );
+        assert_eq!(
+            SubCellMode::parse_safe("hybrid", true),
+            SubCellMode::HybridLiquid
+        );
+        assert_eq!(
+            SubCellMode::parse_safe("halfblock", false),
+            SubCellMode::HalfBlock1x2
+        );
+        assert_eq!(
+            SubCellMode::parse_safe("ascii", false),
+            SubCellMode::Ascii1x1
+        );
     }
 }

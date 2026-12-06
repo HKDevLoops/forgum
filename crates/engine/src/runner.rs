@@ -3980,6 +3980,15 @@ fn render_subcommand_with_scene(
         return ExitCode::SUCCESS;
     }
 
+    // Quarantine enforcement: ensure experimental blitters never leak into baseline
+    if let Some(ref rm) = scene.render_mode {
+        if crate::framebuffer::SubCellMode::parse(rm).is_experimental()
+            && !args.experimental_blitter
+        {
+            scene.render_mode = Some("halfblock".to_string());
+        }
+    }
+
     // ── FOREGROUND MODE ──
     let shutdown = ShutdownFlag::new();
     forgum_platform::install_crash_safe_vt_hook(shutdown.clone());

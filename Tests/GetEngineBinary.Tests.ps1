@@ -1,4 +1,4 @@
-# G11 — Get-ForgumEngineBinary: env override > module-relative > PATH.
+﻿# G11 — Get-ForgumEngineBinary: env override > module-relative > PATH.
 # Critically, **no auto-rebuild** (BUG-P30).
 
 Describe 'Get-ForgumEngineBinary (G11)' {
@@ -25,7 +25,7 @@ Describe 'Get-ForgumEngineBinary (G11)' {
     It 'falls back to module bin/ when env is unset and PATH is empty' {
         Remove-Item Env:FORGUM_ENGINE -ErrorAction SilentlyContinue
         $binDir = Join-Path (Get-ForgumRepoRoot) 'bin'
-        $dest = Join-Path $binDir ('forgum-engine' + $(if ($IsWindows) { '.exe' } else { '' }))
+        $dest = Join-Path $binDir ('forgum' + $(if ($IsWindows) { '.exe' } else { '' }))
         if (-not (Test-Path -LiteralPath $binDir)) {
             New-Item -ItemType Directory -Path $binDir | Out-Null
         }

@@ -497,6 +497,33 @@ pub struct Cli {
     )]
     pub color_quant: Option<u8>,
 
+    /// Enable Subpixel Morphological Anti-Aliasing (SMAA).
+    #[arg(
+        long,
+        global = true,
+        help = "Enable Subpixel Morphological Anti-Aliasing (SMAA)"
+    )]
+    pub smaa: bool,
+
+    /// 16x Anisotropic texture and palette filtering level (1-16, default: 16).
+    #[arg(
+        long = "aniso",
+        visible_alias = "af",
+        global = true,
+        value_name = "LEVEL",
+        help = "Anisotropic filtering level (1-16, default: 16)"
+    )]
+    pub aniso: Option<u8>,
+
+    /// Enable experimental sub-cell glyph blitters (Braille 2x4, quadrants).
+    /// When omitted, sub-cell requests safely fall back to Half-Block or ASCII baseline.
+    #[arg(
+        long = "experimental-blitter",
+        global = true,
+        help = "Enable experimental sub-cell glyph blitters (Braille, quadrants). Disabled by default to preserve rendering quality."
+    )]
+    pub experimental_blitter: bool,
+
     /// Positional speech message text (cowsay compatibility).
     #[arg(value_name = "MESSAGE", num_args = 0..)]
     pub message: Vec<String>,
@@ -1366,8 +1393,11 @@ pub struct Args {
     pub silent: bool,
     pub ai: bool,
     pub profile: bool,
+    pub experimental_blitter: bool,
     pub render_mode: Option<String>,
     pub color_quant: Option<u8>,
+    pub smaa: bool,
+    pub aniso: Option<u8>,
 }
 
 /// Error type returned by `parse_args`, carrying the intended process exit code.
@@ -1935,8 +1965,11 @@ pub fn parse_args(argv: Vec<String>) -> Result<(Args, Option<Commands>), CliErro
         silent: cli.silent,
         ai: cli.ai,
         profile: cli.profile,
+        experimental_blitter: cli.experimental_blitter,
         render_mode: cli.render_mode,
         color_quant: cli.color_quant,
+        smaa: cli.smaa,
+        aniso: cli.aniso,
     };
 
     Ok((args, cli.command))
@@ -2222,10 +2255,45 @@ pub fn build_scene_config(args: &Args) -> Result<SceneConfig, String> {
         cfg.profile = true;
     }
     if let Some(rm) = &args.render_mode {
-        cfg.render_mode = Some(rm.clone());
+        let normalized = rm.trim().to_ascii_lowercase();
+        if !args.experimental_blitter
+            && matches!(
+                normalized.as_str(),
+                "braille" | "2x4" | "hybrid" | "hybridliquid" | "liquid"
+            )
+        {
+            eprintln!(
+                "\x1b[33m[WARN]\x1b[0m Sub-cell blitter '{}' is experimental and quarantined. Defaulting to Half-Block baseline. Pass --experimental-blitter to opt in.",
+                rm
+            );
+            cfg.render_mode = Some("halfblock".to_string());
+        } else {
+            cfg.render_mode = Some(rm.clone());
+        }
+    } else if !args.experimental_blitter {
+        // Also check if config file specified braille/hybrid without CLI opt-in
+        if let Some(ref rm) = cfg.render_mode {
+            let normalized = rm.trim().to_ascii_lowercase();
+            if matches!(
+                normalized.as_str(),
+                "braille" | "2x4" | "hybrid" | "hybridliquid" | "liquid"
+            ) {
+                eprintln!(
+                    "\x1b[33m[WARN]\x1b[0m Sub-cell blitter '{}' configured in settings is quarantined. Defaulting to Half-Block baseline. Pass --experimental-blitter to opt in.",
+                    rm
+                );
+                cfg.render_mode = Some("halfblock".to_string());
+            }
+        }
     }
     if let Some(cq) = args.color_quant {
         cfg.color_quant = Some(cq);
+    }
+    if args.smaa {
+        cfg.smaa = true;
+    }
+    if let Some(af) = args.aniso {
+        cfg.anisotropic_filtering = af.clamp(1, 16);
     }
 
     // Validate mascot taxonomy locomotion consistency
@@ -2900,7 +2968,13 @@ mod tests {
 
     fn parse(argv: &[&str]) -> (Args, Option<Commands>) {
         let argv_str: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-        parse_args(argv_str).unwrap()
+        let (mut args, cmd) = parse_args(argv_str).unwrap();
+        if args.config.is_none() {
+            // Isolate unit tests from any real user config on the host machine;
+            // a missing file falls back to SceneConfig::default().
+            args.config = Some(PathBuf::from("/nonexistent/forgum-unit-test-config.json"));
+        }
+        (args, cmd)
     }
 
     #[test]

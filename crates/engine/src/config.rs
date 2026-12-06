@@ -210,6 +210,12 @@ pub fn merge(base: SceneConfig, overlay: SceneConfig) -> SceneConfig {
         render_mode: overlay.render_mode.or(base.render_mode),
         color_quant: overlay.color_quant.or(base.color_quant),
         telemetry: overlay.telemetry,
+        smaa: overlay.smaa || base.smaa,
+        anisotropic_filtering: if overlay.anisotropic_filtering != 0 {
+            overlay.anisotropic_filtering
+        } else {
+            base.anisotropic_filtering
+        },
     }
 }
 

@@ -320,8 +320,7 @@ fn zero_cp437_mojibake_symbols_invariance() {
     }
 
     // Assert that scenery, effects, and particles module sources contain no accidental CP437
-    // mojibake (Γöé, Γòæ, òæ).  Intentional Unicode block-drawing and box-drawing glyphs
-    // used by the Termflix solid-gradient renderer are whitelisted.
+    // mojibake (Γöé, Γòæ, òæ).
     const ALLOWED_UNICODE_RENDERING_CHARS: &[char] = &[
         '\u{2580}', // ▀  upper half block
         '\u{2584}', // ▄  lower half block
@@ -331,8 +330,6 @@ fn zero_cp437_mojibake_symbols_invariance() {
         '\u{2593}', // ▓  dark shade
         '\u{2500}', // ─  box light horizontal
         '\u{2502}', // │  box light vertical
-        '\u{25B2}', // ▲  black up-pointing triangle
-        '\u{2740}', // ❀  white florette
         '\u{00B7}', // ·  middle dot (star twinkling)
     ];
     for path in [

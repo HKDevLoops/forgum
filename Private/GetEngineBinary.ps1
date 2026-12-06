@@ -1,10 +1,10 @@
 # Private/GetEngineBinary.ps1
-# Resolve the path to the forgum-engine binary.
+# Resolve the path to the forgum binary.
 #
 # Precedence:
 #   1. $env:FORGUM_ENGINE (explicit override)
-#   2. Module-relative bin/forgum-engine[.exe] (bundled)
-#   3. forgum-engine on $env:PATH (system install)
+#   2. Module-relative bin/forgum[.exe] (bundled)
+#   3. forgum on $env:PATH (system install)
 #
 # **The fix for BUG-P30**: we never auto-rebuild. If the binary is missing,
 # we return a clear error pointing the user at install.ps1 / install.sh.
@@ -14,7 +14,7 @@ function Get-ForgumEngineBinary {
     [OutputType([string])]
     param()
 
-    $exeNames = if ($IsWindows) { @('forgum.exe', 'forgum-engine.exe') } else { @('forgum', 'forgum-engine') }
+    $exeNames = if ($IsWindows) { @('forgum.exe') } else { @('forgum') }
 
     # 1. Explicit override.
     if ($env:FORGUM_ENGINE -and (Test-Path -LiteralPath $env:FORGUM_ENGINE)) {
@@ -39,7 +39,7 @@ function Get-ForgumEngineBinary {
     }
 
     # Clear failure.
-    throw "forgum-engine not found. Tried:`n" +
+    throw "forgum not found. Tried:`n" +
           "  - `$env:FORGUM_ENGINE = '$($env:FORGUM_ENGINE)'`n" +
           "  - $candidate`n" +
           "  - $exeName on PATH`n" +

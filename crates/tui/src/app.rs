@@ -1999,42 +1999,42 @@ impl ConfigApp {
                         self.open_config_directory();
                         return Ok(None);
                     }
-                    KeyCode::Char('1') if self.current_tab != Tab::Config => {
+                    KeyCode::Char('1') => {
                         self.current_tab = Tab::Mascots;
                         self.h_scroll = 0;
                         self.status_message =
                             format!("Switched to {}", self.current_tab.mode_label());
                         return Ok(None);
                     }
-                    KeyCode::Char('2') if self.current_tab != Tab::Config => {
+                    KeyCode::Char('2') => {
                         self.current_tab = Tab::Scenery;
                         self.h_scroll = 0;
                         self.status_message =
                             format!("Switched to {}", self.current_tab.mode_label());
                         return Ok(None);
                     }
-                    KeyCode::Char('3') if self.current_tab != Tab::Config => {
+                    KeyCode::Char('3') => {
                         self.current_tab = Tab::Effects;
                         self.h_scroll = 0;
                         self.status_message =
                             format!("Switched to {}", self.current_tab.mode_label());
                         return Ok(None);
                     }
-                    KeyCode::Char('4') if self.current_tab != Tab::Config => {
+                    KeyCode::Char('4') => {
                         self.current_tab = Tab::Installer;
                         self.h_scroll = 0;
                         self.status_message =
                             format!("Switched to {}", self.current_tab.mode_label());
                         return Ok(None);
                     }
-                    KeyCode::Char('5') if self.current_tab != Tab::Config => {
+                    KeyCode::Char('5') => {
                         self.current_tab = Tab::Config;
                         self.h_scroll = 0;
                         self.status_message =
                             format!("Switched to {}", self.current_tab.mode_label());
                         return Ok(None);
                     }
-                    KeyCode::Char('6') if self.current_tab != Tab::Config => {
+                    KeyCode::Char('6') => {
                         self.current_tab = Tab::Studio;
                         self.h_scroll = 0;
                         self.status_message =
@@ -9657,13 +9657,36 @@ mod tests {
         assert_eq!(app.current_tab, Tab::Config);
         assert_eq!(app.config_field_idx, 0); // Duration
 
-        // Type '5' directly on Duration field
+        // Press '1' to switch to Mascots tab
+        app.handle_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('1'),
+            KeyModifiers::NONE,
+        )))
+        .unwrap();
+        assert_eq!(app.current_tab, Tab::Mascots);
+
+        // Press '5' to switch back to Config tab
         app.handle_event(Event::Key(KeyEvent::new(
             KeyCode::Char('5'),
             KeyModifiers::NONE,
         )))
         .unwrap();
+        assert_eq!(app.current_tab, Tab::Config);
+
+        // Press 'e' to enter edit mode on Duration field
+        app.handle_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('e'),
+            KeyModifiers::NONE,
+        )))
+        .unwrap();
         assert!(app.editing_config);
+
+        // Type '5'
+        app.handle_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('5'),
+            KeyModifiers::NONE,
+        )))
+        .unwrap();
         assert_eq!(app.config_edit_buffer, "5");
 
         // Press Enter to confirm
@@ -9680,13 +9703,20 @@ mod tests {
             .unwrap();
         assert_eq!(app.config_field_idx, 1);
 
-        // Type '6' then '0' directly
+        // Press 'e' to edit FPS
+        app.handle_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('e'),
+            KeyModifiers::NONE,
+        )))
+        .unwrap();
+        assert!(app.editing_config);
+
+        // Type '6' then '0'
         app.handle_event(Event::Key(KeyEvent::new(
             KeyCode::Char('6'),
             KeyModifiers::NONE,
         )))
         .unwrap();
-        assert!(app.editing_config);
         assert_eq!(app.config_edit_buffer, "6");
 
         app.handle_event(Event::Key(KeyEvent::new(
@@ -9703,6 +9733,14 @@ mod tests {
         .unwrap();
         assert!(!app.editing_config);
         assert_eq!(app.config.fps, 60);
+
+        // Press '1' again to ensure leaving Config tab works seamlessly
+        app.handle_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('1'),
+            KeyModifiers::NONE,
+        )))
+        .unwrap();
+        assert_eq!(app.current_tab, Tab::Mascots);
     }
 
     #[test]
@@ -10442,11 +10480,15 @@ mod tests {
         app.handle_event(key_esc).expect("cancel edit with Esc");
         assert!(!app.editing_config);
 
-        // Direct numeric digit triggers inline edit
+        // Press 'e' to enter inline edit
+        let key_edit = Event::Key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+        app.handle_event(key_edit).expect("enter edit with e");
+        assert!(app.editing_config);
+
+        // Type digit into field
         let key_digit = Event::Key(KeyEvent::new(KeyCode::Char('5'), KeyModifiers::NONE));
         app.handle_event(key_digit)
             .expect("type digit into config field");
-        assert!(app.editing_config);
         assert_eq!(app.config_edit_buffer, "5");
 
         // Confirm edit with Enter

@@ -153,6 +153,84 @@ pub fn palette_gradient(palette: &[(u8, u8, u8)], x: f32, y: f32, t: f32) -> (u8
     lerp_palette(palette, wave)
 }
 
+/// Bilinearly sample a discrete color palette in continuous 2D parameter space `(u, v) \in [0.0, 1.0]^2`.
+///
+/// Uses smooth Hermite cubic interpolation to guarantee $C^1$ derivative continuity across cell transitions,
+/// preventing cell-to-cell color banding and popping during continuous motion.
+pub fn sample_palette_bilinear(palette: &[(u8, u8, u8)], u: f32, v: f32) -> (u8, u8, u8) {
+    if palette.is_empty() {
+        return (255, 255, 255);
+    }
+    if palette.len() == 1 {
+        return palette[0];
+    }
+    let u_clamped = u.rem_euclid(1.0);
+    let v_clamped = v.clamp(0.0, 1.0);
+
+    let n = palette.len();
+    let scaled_u = u_clamped * n as f32;
+    let i0 = (scaled_u.floor() as usize) % n;
+    let i1 = (i0 + 1) % n;
+    let frac_u = scaled_u - scaled_u.floor();
+
+    // Cubic smoothstep for frac_u: S(t) = t^2 * (3 - 2t)
+    let smooth_u = frac_u * frac_u * (3.0 - 2.0 * frac_u);
+
+    let c0 = palette[i0];
+    let c1 = palette[i1];
+
+    // Lerp in OKLab color space
+    let a = rgb_to_oklab(c0.0, c0.1, c0.2);
+    let b = rgb_to_oklab(c1.0, c1.1, c1.2);
+    let blended = oklab_lerp(a, b, smooth_u);
+
+    // Modulate with vertical coordinate v (luminance / shade factor: 0.85 to 1.15)
+    let v_shade = 0.85 + 0.30 * (1.0 - (v_clamped * 2.0 - 1.0).abs());
+    let mut final_rgb = oklab_to_rgb(blended);
+    final_rgb.0 = ((final_rgb.0 as f32 * v_shade).min(255.0)) as u8;
+    final_rgb.1 = ((final_rgb.1 as f32 * v_shade).min(255.0)) as u8;
+    final_rgb.2 = ((final_rgb.2 as f32 * v_shade).min(255.0)) as u8;
+    final_rgb
+}
+
+/// Bilinearly sample palette returning an engine `Color`.
+#[inline]
+pub fn sample_palette_bilinear_color(palette: &[(u8, u8, u8)], u: f32, v: f32) -> Color {
+    let (r, g, b) = sample_palette_bilinear(palette, u, v);
+    Color { r, g, b, a: 255 }
+}
+
+/// Sample a color palette with 16x anisotropic filtering given continuous coordinates `(u, v)`
+/// and screen-space partial derivatives, accounting for the 1:2 terminal cell aspect ratio.
+pub fn sample_palette_anisotropic_16x(
+    palette: &[(u8, u8, u8)],
+    u: f32,
+    v: f32,
+    du_dx: f32,
+    dv_dx: f32,
+    du_dy: f32,
+    dv_dy: f32,
+) -> (u8, u8, u8) {
+    let sampler = crate::pixel_engine::AnisotropicSampler16x::new(16);
+    let col = sampler.sample_palette_16x(palette, u, v, du_dx, dv_dx, du_dy, dv_dy);
+    (col.r, col.g, col.b)
+}
+
+/// Sample a color palette with 16x anisotropic filtering returning an engine `Color`.
+#[inline]
+pub fn sample_palette_anisotropic_16x_color(
+    palette: &[(u8, u8, u8)],
+    u: f32,
+    v: f32,
+    du_dx: f32,
+    dv_dx: f32,
+    du_dy: f32,
+    dv_dy: f32,
+) -> Color {
+    let (r, g, b) = sample_palette_anisotropic_16x(palette, u, v, du_dx, dv_dx, du_dy, dv_dy);
+    Color { r, g, b, a: 255 }
+}
+
 // ── Lolcat rainbow ─────────────────────────────────────────────────
 
 /// Refined lolcat rainbow color with high-vibrancy saturated chromatic wave.
@@ -689,5 +767,29 @@ mod tests {
         let hamster_p = get_natural_palette("hamster");
         assert!(hamster_p.contains(&(191, 162, 126)));
         assert!(hamster_p.contains(&(153, 120, 93)));
+    }
+
+    #[test]
+    fn test_sample_palette_bilinear_continuity() {
+        let palette = &[(255, 0, 0), (0, 255, 0), (0, 0, 255)];
+        // Sample at u = 0.0, 0.5, 1.0 (wraps smoothly)
+        let c0 = sample_palette_bilinear(palette, 0.0, 0.5);
+        let c_wrap = sample_palette_bilinear(palette, 1.0, 0.5);
+        assert_eq!(c0, c_wrap);
+
+        // Continuous progression: small delta in u produces small delta in color
+        let mut prev = c0;
+        for step in 1..=50 {
+            let u = step as f32 / 50.0;
+            let curr = sample_palette_bilinear(palette, u, 0.5);
+            let diff_r = (curr.0 as i32 - prev.0 as i32).abs();
+            let diff_g = (curr.1 as i32 - prev.1 as i32).abs();
+            let diff_b = (curr.2 as i32 - prev.2 as i32).abs();
+            assert!(
+                diff_r < 40 && diff_g < 40 && diff_b < 40,
+                "Bilinear interpolation must be smooth: step={step}, diff=({diff_r},{diff_g},{diff_b})"
+            );
+            prev = curr;
+        }
     }
 }

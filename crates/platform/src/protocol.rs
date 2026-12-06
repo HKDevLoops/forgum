@@ -229,6 +229,19 @@ pub struct SceneConfig {
         alias = "telemetry_enabled"
     )]
     pub telemetry: bool,
+
+    /// Subpixel Morphological Anti-Aliasing (SMAA) toggle.
+    #[serde(default, alias = "anti_aliasing", alias = "aa")]
+    pub smaa: bool,
+
+    /// 16x Anisotropic texture and palette filtering level (1 to 16, default: 16).
+    #[serde(
+        default = "default_anisotropic_filtering",
+        alias = "aniso",
+        alias = "af",
+        alias = "anisotropic"
+    )]
+    pub anisotropic_filtering: u8,
 }
 
 /// Custom TUI keybindings configuration.
@@ -656,6 +669,10 @@ fn default_telemetry() -> bool {
     true
 }
 
+fn default_anisotropic_filtering() -> u8 {
+    16
+}
+
 impl Default for SceneConfig {
     fn default() -> Self {
         Self {
@@ -704,6 +721,8 @@ impl Default for SceneConfig {
             render_mode: None,
             color_quant: None,
             telemetry: true,
+            smaa: false,
+            anisotropic_filtering: default_anisotropic_filtering(),
         }
     }
 }
@@ -991,6 +1010,8 @@ mod tests {
             render_mode: Some("braille".into()),
             color_quant: Some(8),
             telemetry: false,
+            smaa: true,
+            anisotropic_filtering: 16,
         };
 
         for format in [ConfigFormat::Json, ConfigFormat::Yaml, ConfigFormat::Toml] {

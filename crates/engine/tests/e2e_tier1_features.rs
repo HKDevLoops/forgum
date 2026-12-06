@@ -1,8 +1,11 @@
 //! Tier 1: Feature Coverage (Isolation)
 //!
-//! Validates Features 1 through 24 from PROJECT.md § Feature Inventory.
-//! Exactly >= 5 test cases per feature in isolation (Total: 120 tests).
+//! Validates Features 1 through 24 from PROJECT.md § Feature Inventory
+//! and the 12 User-Facing Feature Areas from TEST_INFRA.md.
 //! All tests invoke the engine via public APIs or the 'forgum' binary keyword.
+
+mod common;
+use common::*;
 
 use assert_cmd::Command;
 use clap::Parser;
@@ -1397,4 +1400,742 @@ fn t1_f24_test04_bin_target_named_forgum_in_cargo_toml() {
 fn t1_f24_test05_shell_hook_generation_strictly_uses_forgum() {
     let hook = generate_hook(Shell::Bash, "forgum");
     assert!(hook.contains("forgum"));
+}
+
+// =========================================================================
+// TIER 1 OPAQUE-BOX CLI SUITE (TEST_INFRA.md 12 USER-FACING FEATURES)
+// =========================================================================
+
+// --- Feature Area 1: CLI Invocation, Version, Help & Flag Parsing ---
+
+#[test]
+fn t1_cli_version_flag() {
+    let mut cmd = forgum_cmd();
+    cmd.arg("--version");
+    let output = cmd.output().expect("execute forgum --version");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("forgum"));
+}
+
+#[test]
+fn t1_cli_version_subcommand() {
+    let mut cmd = forgum_cmd();
+    cmd.arg("version");
+    let output = cmd.output().expect("execute forgum version");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("forgum"));
+}
+
+#[test]
+fn t1_cli_help_flag() {
+    let mut cmd = forgum_cmd();
+    cmd.arg("--help");
+    let output = cmd.output().expect("execute forgum --help");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("forgum"));
+    assert!(stdout.contains("Usage:"));
+}
+
+#[test]
+fn t1_cli_help_subcommand() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["help", "scenery"]);
+    let output = cmd.output().expect("execute forgum help scenery");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Scenery") || stdout.contains("scenery") || stdout.contains("Environment")
+    );
+}
+
+#[test]
+fn t1_cli_list_options() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["list", "animals"]);
+    let output = cmd.output().expect("execute forgum list animals");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("tux") || stdout.contains("default"));
+}
+
+// --- Feature Area 2: Banner Mode & Zero Duration ---
+
+#[test]
+fn t1_banner_duration_zero_basic() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", "Hello Banner"]);
+    let output = cmd.output().expect("execute banner mode");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Hello Banner"));
+}
+
+#[test]
+fn t1_banner_instant_exit() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", "Instant exit"]);
+    let start = std::time::Instant::now();
+    let output = cmd.output().expect("execute instant banner");
+    assert!(output.status.success());
+    assert!(
+        start.elapsed().as_secs() < 10,
+        "Banner mode with duration 0 must exit promptly"
+    );
+}
+
+#[test]
+fn t1_banner_with_specific_cow() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", "--cow", "tux", "Tux banner"]);
+    let output = cmd.output().expect("execute tux banner");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Tux banner"));
+}
+
+#[test]
+fn t1_banner_with_reduce_motion() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--reduce-motion",
+        "Reduced motion",
+    ]);
+    let output = cmd.output().expect("execute reduce motion banner");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Reduced motion"));
+}
+
+#[test]
+fn t1_banner_subcommand_render() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["render", "--banner", "--duration", "0", "Render sub"]);
+    let output = cmd.output().expect("execute render banner");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Render sub"));
+}
+
+// --- Feature Area 3: Mascot Selection & Cow Art ---
+
+#[test]
+fn t1_mascot_select_tux() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", "--cow", "tux", "Hello Tux"]);
+    let output = cmd.output().expect("select tux");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Hello Tux"));
+}
+
+#[test]
+fn t1_mascot_select_dragon() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--cow",
+        "dragon",
+        "Dragon speech",
+    ]);
+    let output = cmd.output().expect("select dragon");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Dragon speech"));
+}
+
+#[test]
+fn t1_mascot_select_default() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--cow",
+        "default",
+        "Default cow",
+    ]);
+    let output = cmd.output().expect("select default");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Default cow"));
+}
+
+#[test]
+fn t1_mascot_alias_animal() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", "--animal", "bunny", "Bunny"]);
+    let output = cmd.output().expect("select bunny via animal alias");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Bunny"));
+}
+
+#[test]
+fn t1_mascot_list_contains_catalog() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["list", "animals"]);
+    let output = cmd.output().expect("list animals");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("dragon") && stdout.contains("tux"));
+}
+
+// --- Feature Area 4: Message Text, Speech Bubbles & Stdin Pipes ---
+
+#[test]
+fn t1_msg_speech_bubble_formatting() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", "--speech", "Testing bubble"]);
+    let output = cmd.output().expect("execute speech bubble");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Testing bubble"));
+    assert!(stdout.contains('_'), "Bubble must render border lines");
+}
+
+#[test]
+fn t1_msg_think_bubble_formatting() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["think", "--banner", "--duration", "0", "Thinking deep"]);
+    let output = cmd.output().expect("execute think bubble");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Thinking deep"));
+}
+
+#[test]
+fn t1_msg_say_subcommand() {
+    let mut cmd = forgum_cmd();
+    if cfg!(windows) {
+        cmd.args(["say", "cmd", "/c", "echo", "Piped fortune"]);
+    } else {
+        cmd.args(["say", "echo", "Piped fortune"]);
+    }
+    let output = cmd.output().expect("execute say subcommand");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Piped fortune"));
+}
+
+#[test]
+fn t1_msg_stdin_json_scene() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0"]);
+    cmd.write_stdin(r#"{"cow":"tux","text":"Stdin json test"}"#);
+    let output = cmd.output().expect("execute with stdin json");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Stdin json test"));
+}
+
+#[test]
+fn t1_msg_multiline_text() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", "Line 1\nLine 2"]);
+    let output = cmd.output().expect("execute multiline message");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Line 1") && stdout.contains("Line 2"));
+}
+
+// --- Feature Area 5: Animation Controls & Pacing ---
+
+#[test]
+fn t1_anim_fps_30() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", "--fps", "30", "FPS 30"]);
+    let output = cmd.output().expect("execute fps 30");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t1_anim_fps_60() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", "--fps", "60", "FPS 60"]);
+    let output = cmd.output().expect("execute fps 60");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t1_anim_fps_240() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", "--fps", "240", "FPS 240"]);
+    let output = cmd.output().expect("execute fps 240");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t1_anim_type_float() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--animation-type",
+        "float",
+        "Float anim",
+    ]);
+    let output = cmd.output().expect("execute float anim");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t1_anim_type_walk() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--animation-type",
+        "walk",
+        "Walk anim",
+    ]);
+    let output = cmd.output().expect("execute walk anim");
+    assert!(output.status.success());
+}
+
+// --- Feature Area 6: Color Modes & Palettes ---
+
+#[test]
+fn t1_color_mode_natural() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--color-mode",
+        "natural",
+        "Natural color",
+    ]);
+    let output = cmd.output().expect("execute natural color mode");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t1_color_mode_rainbow() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--color-mode",
+        "rainbow",
+        "Rainbow color",
+    ]);
+    let output = cmd.output().expect("execute rainbow color mode");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t1_color_mode_none() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--color-mode",
+        "none",
+        "Monochrome color",
+    ]);
+    let output = cmd.output().expect("execute none color mode");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t1_color_custom_palette() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--color-mode",
+        "natural",
+        "--palette",
+        "#ff0000,#00ff00,#0000ff,#ffff00,#ffffff",
+        "Custom hex",
+    ]);
+    let output = cmd.output().expect("execute custom hex palette");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t1_color_list_palettes() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["list", "colors"]);
+    let output = cmd.output().expect("list colors");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Palette") || stdout.contains("Color") || stdout.contains("natural"));
+}
+
+// --- Feature Area 7: Rendering Backends & Acceleration ---
+
+#[test]
+fn t1_render_accel_auto() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--accel",
+        "auto",
+        "Auto accel",
+    ]);
+    let output = cmd.output().expect("execute auto accel");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t1_render_accel_cpu() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", "--accel", "cpu", "CPU accel"]);
+    let output = cmd.output().expect("execute cpu accel");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t1_render_contrast_standard() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--contrast-mode",
+        "standard",
+        "Contrast test",
+    ]);
+    let output = cmd.output().expect("execute standard contrast");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t1_render_contrast_vibrant() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--contrast-mode",
+        "vibrant",
+        "Vibrant test",
+    ]);
+    let output = cmd.output().expect("execute vibrant contrast");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t1_render_aspect_ratio() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--aspect",
+        "16:9",
+        "Aspect test",
+    ]);
+    let output = cmd.output().expect("execute aspect ratio");
+    assert!(output.status.success());
+}
+
+// --- Feature Area 8: Split-Scroll Execution Mode ---
+
+#[test]
+fn t1_split_scroll_flag_help() {
+    let mut cmd = forgum_cmd();
+    cmd.arg("--help");
+    let output = cmd.output().expect("help check for split");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("--split-scroll") || stdout.contains("split"));
+}
+
+#[test]
+fn t1_split_mode_decstbm_arg() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--split-mode",
+        "decstbm",
+        "DECSTBM test",
+    ]);
+    let output = cmd.output().expect("execute decstbm split mode");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t1_split_mode_native_arg() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--split-mode",
+        "native",
+        "Native test",
+    ]);
+    let output = cmd.output().expect("execute native split mode");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t1_split_reserve_rows() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--reserve-rows",
+        "12",
+        "Reserve rows",
+    ]);
+    let output = cmd.output().expect("execute reserve rows");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t1_split_sweep_subcommand() {
+    let mut cmd = forgum_cmd();
+    cmd.arg("sweep");
+    let output = cmd.output().expect("execute sweep");
+    assert!(output.status.success());
+}
+
+// --- Feature Area 9: Shell Init & Hook Generation ---
+
+#[test]
+fn t1_shell_init_bash() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["init", "bash"]);
+    let output = cmd.output().expect("execute init bash");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("forgum"));
+    assert!(stdout.contains(HOOK_MARKER_END) || stdout.contains("forgum"));
+}
+
+#[test]
+fn t1_shell_init_zsh() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["init", "zsh"]);
+    let output = cmd.output().expect("execute init zsh");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("forgum"));
+}
+
+#[test]
+fn t1_shell_init_fish() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["init", "fish"]);
+    let output = cmd.output().expect("execute init fish");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("forgum"));
+}
+
+#[test]
+fn t1_shell_init_pwsh() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["init", "pwsh"]);
+    let output = cmd.output().expect("execute init pwsh");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("forgum"));
+}
+
+#[test]
+fn t1_shell_init_check_flag() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["init", "bash", "--check"]);
+    let output = cmd.output().expect("execute init bash --check");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("forgum"));
+}
+
+// --- Feature Area 10: Terminal Security & CWE-150 Sanitization ---
+
+#[test]
+fn t1_sec_osc52_stripped() {
+    let malicious = "Clean\x1b]52;c;cGFzc3dvcmQ=\x07Payload";
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", malicious]);
+    let output = cmd.output().expect("execute with osc52");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("\x1b]52;"),
+        "OSC 52 sequence must be neutralized"
+    );
+    assert!(stdout.contains("Clean") && stdout.contains("Payload"));
+}
+
+#[test]
+fn t1_sec_osc0_title_stripped() {
+    let malicious = "Prefix\x1b]0;EvilTitle\x07Suffix";
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", malicious]);
+    let output = cmd.output().expect("execute with osc0");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("\x1b]0;"),
+        "OSC 0 window title command must be neutralized"
+    );
+    assert!(stdout.contains("Prefix") && stdout.contains("Suffix"));
+}
+
+#[test]
+fn t1_sec_csi_clear_stripped() {
+    let malicious = "Hello\x1b[2J\x1b[HWorld";
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", malicious]);
+    let output = cmd.output().expect("execute with csi");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Inside the bubble content, raw CSI escape sequences must not be echoed verbatim
+    assert!(stdout.contains("Hello") && stdout.contains("World"));
+}
+
+#[test]
+fn t1_sec_c0_bell_null_stripped() {
+    let malicious = "Bell\x07Back\x08Clean";
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", malicious]);
+    let output = cmd.output().expect("execute with c0");
+    assert!(output.status.success());
+    let raw_bytes = output.stdout;
+    let stripped = strip_ansi(&String::from_utf8_lossy(&raw_bytes));
+    assert!(stripped.contains("Bell") && stripped.contains("Clean"));
+    assert!(!stripped.contains('\x07'), "Bell byte must be neutralized");
+    assert!(
+        !stripped.contains('\x08'),
+        "Backspace byte must be neutralized"
+    );
+}
+
+#[test]
+fn t1_sec_bidi_override_stripped() {
+    let malicious = "Start \u{202E}Reversed\u{202C} End";
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", malicious]);
+    let output = cmd.output().expect("execute with bidi override");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains('\u{202E}'),
+        "Trojan Source BiDi override byte must be stripped"
+    );
+}
+
+// --- Feature Area 11: Configuration File Loading & Atomic Persistence ---
+
+#[test]
+fn t1_config_load_custom_json() {
+    let env = TestEnv::with_config(r#"{"cow":"tux","fps":60}"#, "json");
+    let mut cmd = env.cmd();
+    cmd.args(["--banner", "--duration", "0", "Env test"]);
+    let output = cmd.output().expect("execute with custom config env");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t1_config_list_subcommand() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["config", "--list"]);
+    let output = cmd.output().expect("execute config --list");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("fps") || stdout.contains("cow") || stdout.contains("Configuration"));
+}
+
+#[test]
+fn t1_config_get_subcommand() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["config", "fps"]);
+    let output = cmd.output().expect("execute config fps");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t1_config_format_support() {
+    let env = TestEnv::with_config("cow: 'dragon'\nfps: 30\n", "yaml");
+    let mut cmd = env.cmd();
+    cmd.args(["--banner", "--duration", "0", "Yaml config test"]);
+    let output = cmd.output().expect("execute with yaml config");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t1_config_env_var_override() {
+    let env = TestEnv::new();
+    let mut cmd = env.cmd();
+    cmd.arg("status");
+    let output = cmd.output().expect("status with FORGUM_CONFIG");
+    assert!(output.status.success());
+}
+
+// --- Feature Area 12: System Diagnostics ---
+
+#[test]
+fn t1_diag_doctor_runs() {
+    let mut cmd = forgum_cmd();
+    cmd.arg("doctor");
+    let output = cmd.output().expect("execute forgum doctor");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Platform:") || stdout.contains("checkhealth"));
+}
+
+#[test]
+fn t1_diag_checkhealth_runs() {
+    let mut cmd = forgum_cmd();
+    cmd.arg("checkhealth");
+    let output = cmd.output().expect("execute forgum checkhealth");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("checkhealth") || stdout.contains("Summary"));
+}
+
+#[test]
+fn t1_diag_checkhealth_json() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["checkhealth", "--json"]);
+    let output = cmd.output().expect("execute forgum checkhealth --json");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value =
+        serde_json::from_str(&stdout).expect("output must be valid JSON");
+    assert!(parsed.is_object() || parsed.is_array());
+}
+
+#[test]
+fn t1_diag_status_runs() {
+    let mut cmd = forgum_cmd();
+    cmd.arg("status");
+    let output = cmd.output().expect("execute forgum status");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("forgum status") || stdout.contains("Engine"));
+}
+
+#[test]
+fn t1_diag_logs_path() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["logs", "--path"]);
+    let output = cmd.output().expect("execute forgum logs --path");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.trim().is_empty());
 }

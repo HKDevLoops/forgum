@@ -14,11 +14,11 @@ $script:ForgumBinPath = $null
 function Initialize-ForgumPester {
     if ($script:ForgumRepoRoot) { return }
     $script:ForgumRepoRoot = (Resolve-Path "$PSScriptRoot/..").Path
-    $engineBin = if ($IsWindows) { 'forgum-engine.exe' } else { 'forgum-engine' }
+    $engineBin = if ($IsWindows) { 'forgum.exe' } else { 'forgum' }
     $script:ForgumBinPath = Join-Path (Join-Path (Join-Path $script:ForgumRepoRoot 'target') 'debug') $engineBin
 
     if (-not (Test-Path -LiteralPath $script:ForgumBinPath)) {
-        Write-Host "[ForgumPester] Building forgum-engine (one-time)..."
+        Write-Host "[ForgumPester] Building forgum (one-time)..."
         Push-Location $script:ForgumRepoRoot
         try {
             & cargo build --quiet 2>&1 | Out-Null

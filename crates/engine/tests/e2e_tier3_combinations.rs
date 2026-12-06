@@ -1,14 +1,9 @@
 //! Tier 3: Cross-Feature Combinations
 //!
-//! Validates emergent behavior across interdependent engine subsystems:
-//! 1. Split-Scroll + Biological Palettes + Contrast Adaptation
-//! 2. High FPS (240 FPS) + Background Simulation + Particle Time Decoupling
-//! 3. Native Multiplexer Split + Custom Hex Palette Overrides
-//! 4. Resilient DNA Parsing + Dynamic Catalog Fallback + Corrupted Record Isolation
-//! 5. Daemon Control IPC + Graceful Signal Trapping + RAII Terminal Restoration
-//! 6. Zero-Allocation Nature Math + Double-Buffered Framebuffer under Load
-//! 7. TUI Responsive Breakpoints + Settings Matrix Lockstep
-//! 8. Universal Shell Hooks + Marker Isolation + Soft/Purge Uninstall Lifecycle
+//! Validates emergent behavior across interdependent engine subsystems and pairwise feature combinations.
+
+mod common;
+use common::*;
 
 use clap::Parser;
 use forgum_engine::cli::Cli;
@@ -347,4 +342,270 @@ fn t3_combo_shell_hooks_marker_isolation_and_uninstall() {
         purge_report.config_removed && purge_report.logs_removed,
         "Purge removes all directories"
     );
+}
+
+// =========================================================================
+// Pairwise Combinations (TEST_INFRA.md Tier 3 Coverage)
+// =========================================================================
+
+#[test]
+fn t3_pairwise_banner_and_custom_palette() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--color-mode",
+        "natural",
+        "--palette",
+        "#ff5555,#50fa7b,#8be9fd,#bd93f9,#f1fa8c",
+        "Dracula Banner",
+    ]);
+    let output = cmd.output().expect("execute banner with custom palette");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Dracula Banner"));
+}
+
+#[test]
+fn t3_pairwise_duration_zero_mascot_and_speech_bubble() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--cow",
+        "tux",
+        "Hello Tux from Pairwise",
+    ]);
+    let output = cmd.output().expect("execute duration 0 mascot speech");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Hello Tux from Pairwise"));
+    assert!(stdout.contains('_'));
+}
+
+#[test]
+fn t3_pairwise_duration_zero_mascot_and_thought_bubble() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "think",
+        "--banner",
+        "--duration",
+        "0",
+        "--cow",
+        "dragon",
+        "Deep Dragon Thoughts",
+    ]);
+    let output = cmd.output().expect("execute duration 0 mascot thought");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Deep Dragon Thoughts"));
+}
+
+#[test]
+fn t3_pairwise_split_scroll_and_reserve_rows() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--split-scroll",
+        "--reserve-rows",
+        "14",
+        "--split-mode",
+        "decstbm",
+        "Split Scroll Deck",
+    ]);
+    let output = cmd.output().expect("execute split scroll and reserve rows");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Split Scroll Deck"));
+}
+
+#[test]
+fn t3_pairwise_shell_init_and_stdout_redirection() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["init", "bash"]);
+    let output = cmd.output().expect("execute init bash");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("# >>> forgum") && stdout.contains("# <<< forgum"));
+}
+
+#[test]
+fn t3_pairwise_shell_init_pwsh_and_stdout_redirection() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["init", "pwsh"]);
+    let output = cmd.output().expect("execute init pwsh");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("# >>> forgum") && stdout.contains("# <<< forgum"));
+    assert!(stdout.contains("prompt"));
+}
+
+#[test]
+fn t3_pairwise_config_file_and_cli_override_mascot() {
+    let env = TestEnv::with_config(r#"{"cow":"tux","fps":30}"#, "json");
+    let mut cmd = env.cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--cow",
+        "dragon",
+        "Dragon override",
+    ]);
+    let output = cmd.output().expect("execute CLI override of config cow");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Dragon override"));
+}
+
+#[test]
+fn t3_pairwise_config_file_and_cli_override_fps() {
+    let env = TestEnv::with_config(r#"{"fps":30}"#, "json");
+    let mut cmd = env.cmd();
+    cmd.args(["--banner", "--duration", "0", "--fps", "60", "FPS override"]);
+    let output = cmd.output().expect("execute CLI override of config fps");
+    assert!(output.status.success());
+}
+
+#[test]
+fn t3_pairwise_stdin_pipe_and_banner_mode() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0"]);
+    cmd.write_stdin(r#"{"cow":"bunny","text":"Bouncing bunny"}"#);
+    let output = cmd.output().expect("execute stdin json in banner mode");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Bouncing bunny"));
+}
+
+#[test]
+fn t3_pairwise_say_subcommand_and_rainbow_color() {
+    let mut cmd = forgum_cmd();
+    if cfg!(windows) {
+        cmd.args([
+            "--color-mode",
+            "rainbow",
+            "say",
+            "cmd",
+            "/c",
+            "echo",
+            "Rainbow Fortune",
+        ]);
+    } else {
+        cmd.args(["--color-mode", "rainbow", "say", "echo", "Rainbow Fortune"]);
+    }
+    let output = cmd.output().expect("execute say with rainbow color");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Rainbow Fortune"));
+}
+
+#[test]
+fn t3_pairwise_doctor_and_noninteractive_headless() {
+    let mut cmd = forgum_cmd();
+    cmd.arg("doctor");
+    let output = cmd.output().expect("execute doctor noninteractive");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Platform:") && stdout.contains("Terminal:"));
+}
+
+#[test]
+fn t3_pairwise_checkhealth_json_and_serde_validation() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["checkhealth", "--json"]);
+    let output = cmd.output().expect("execute checkhealth --json");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).expect("parse JSON");
+    assert!(parsed.is_object());
+}
+
+#[test]
+fn t3_pairwise_battle_headless_and_custom_fighters() {
+    let mut cmd = forgum_cmd();
+    cmd.args(["battle", "--headless", "tux", "dragon", "--winner", "1"]);
+    let output = cmd.output().expect("execute headless battle");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("tux") && stdout.contains("dragon") && stdout.contains("Battle result")
+    );
+}
+
+#[test]
+fn t3_pairwise_banner_aspect_ratio_and_time_of_day() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--aspect",
+        "16:9",
+        "--time-of-day",
+        "dusk",
+        "Dusk Aspect",
+    ]);
+    let output = cmd.output().expect("execute aspect and time-of-day");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Dusk Aspect"));
+}
+
+#[test]
+fn t3_pairwise_reduce_motion_and_specific_effect() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--reduce-motion",
+        "--animation-type",
+        "float",
+        "Reduced float",
+    ]);
+    let output = cmd.output().expect("execute reduce-motion with effect");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Reduced float"));
+}
+
+#[test]
+fn t3_pairwise_custom_eyes_tongue_and_speech_bubble() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--eyes",
+        "$$",
+        "--tongue",
+        "U",
+        "Greedy cow",
+    ]);
+    let output = cmd.output().expect("execute eyes and tongue");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Greedy cow"));
+}
+
+#[test]
+fn t3_pairwise_random_mascot_and_banner_duration_zero() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "-r",
+        "mascot",
+        "Random mascot speech",
+    ]);
+    let output = cmd.output().expect("execute random mascot");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Random mascot speech"));
 }

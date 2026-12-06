@@ -177,12 +177,12 @@ pub fn load_theme(config_dir: &Path, name: &str) -> Result<Theme, String> {
     Theme::load(&path)
 }
 
-pub fn seasonal_theme() -> Theme {
-    use chrono::Datelike;
-    let now = chrono::Local::now();
-    let month = now.month();
-    let day = now.day();
-
+/// Resolve a seasonal theme for an explicit calendar date.
+///
+/// Keeping the date as a parameter makes resolution deterministic and testable;
+/// `seasonal_theme` supplies `Local::now()` at the call site.
+#[must_use]
+pub fn seasonal_theme_for(month: u32, day: u32) -> Theme {
     match (month, day) {
         (1, 1..=2) => Theme {
             effect: Some("ember".to_string()),
@@ -226,8 +226,25 @@ pub fn seasonal_theme() -> Theme {
             eyes: Some("..".to_string()),
             tongue: Some("U".to_string()),
         },
-        _ => Theme::default(),
+        // Ordinary winter dates (Dec 1-23, Dec 27-31, Jan 3-31, Feb 1-13 and
+        // 15-29) previously fell through to an empty Theme::default(). Use the
+        // built-in `winter` preset values (aurora / snowman / ** / U) so every
+        // valid calendar date resolves to a non-empty theme.
+        _ => Theme {
+            effect: Some("aurora".to_string()),
+            cow: Some("snowman".to_string()),
+            eyes: Some("**".to_string()),
+            tongue: Some("U".to_string()),
+        },
     }
+}
+
+/// Resolve the seasonal theme for the local calendar date.
+#[must_use]
+pub fn seasonal_theme() -> Theme {
+    use chrono::Datelike;
+    let now = chrono::Local::now();
+    seasonal_theme_for(now.month(), now.day())
 }
 
 #[cfg(test)]
@@ -297,11 +314,64 @@ mod tests {
 
     #[test]
     fn seasonal_theme_returns_valid_theme() {
-        let theme = seasonal_theme();
-        assert!(theme.effect.is_some());
-        assert!(!theme.effect.unwrap().is_empty());
-        assert!(theme.cow.is_some());
-        assert!(!theme.cow.unwrap().is_empty());
+        // Date-independent: exercise the injected helper rather than Local::now().
+        let theme = seasonal_theme_for(12, 3);
+        assert!(theme.effect.as_deref().map_or(false, |s| !s.is_empty()));
+        assert!(theme.cow.as_deref().map_or(false, |s| !s.is_empty()));
+    }
+
+    #[test]
+    fn seasonal_theme_for_ordinary_winter_date_is_non_empty() {
+        // Regression: 12/3 used to fall through to Theme::default() (empty).
+        let theme = seasonal_theme_for(12, 3);
+        assert!(theme.effect.as_deref().map_or(false, |s| !s.is_empty()));
+        assert!(theme.cow.as_deref().map_or(false, |s| !s.is_empty()));
+    }
+
+    #[test]
+    fn seasonal_theme_for_every_valid_date_is_non_empty() {
+        // Every valid calendar date resolves to a non-empty effect and cow.
+        let days_in_month: [u32; 12] = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        for month in 1_u32..=12 {
+            for day in 1_u32..=days_in_month[(month - 1) as usize] {
+                let theme = seasonal_theme_for(month, day);
+                assert!(
+                    theme.effect.as_deref().map_or(false, |s| !s.is_empty()),
+                    "empty effect for {month}/{day}"
+                );
+                assert!(
+                    theme.cow.as_deref().map_or(false, |s| !s.is_empty()),
+                    "empty cow for {month}/{day}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn seasonal_theme_for_preserves_special_dates() {
+        // Jan 1-2
+        for day in 1_u32..=2 {
+            let theme = seasonal_theme_for(1, day);
+            assert_eq!(theme.effect.as_deref(), Some("ember"));
+            assert_eq!(theme.cow.as_deref(), Some("default"));
+        }
+        // Feb 14
+        let theme = seasonal_theme_for(2, 14);
+        assert_eq!(theme.effect.as_deref(), Some("glitch"));
+        assert_eq!(theme.cow.as_deref(), Some("default"));
+        // Oct 25-31
+        for day in 25_u32..=31 {
+            let theme = seasonal_theme_for(10, day);
+            assert_eq!(theme.effect.as_deref(), Some("portal"));
+            assert_eq!(theme.cow.as_deref(), Some("ghost"));
+        }
+        // Dec 24-26
+        for day in 24_u32..=26 {
+            let theme = seasonal_theme_for(12, day);
+            assert_eq!(theme.effect.as_deref(), Some("ember"));
+            assert_eq!(theme.cow.as_deref(), Some("default"));
+            assert_eq!(theme.tongue.as_deref(), Some("*"));
+        }
     }
 
     #[test]

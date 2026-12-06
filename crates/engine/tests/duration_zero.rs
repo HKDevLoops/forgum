@@ -1,7 +1,7 @@
 //! G4 + G2 — `duration=0` means "infinite", and SIGTERM causes graceful
 //! exit.
 //!
-//! These are integration tests that spawn the actual `forgum-engine` binary
+//! These are integration tests that spawn the actual `forgum` binary
 //! with `--background --duration 0`, sleep briefly, send SIGTERM (Unix) or
 //! `Stop-Process` (Windows), and assert the process exits within 500 ms
 //! with exit code 0.
@@ -30,14 +30,6 @@ fn binary_path() -> std::path::PathBuf {
         "forgum"
     };
     p.push(name);
-    if !p.exists() {
-        p.pop();
-        p.push(if cfg!(windows) {
-            "forgum-engine.exe"
-        } else {
-            "forgum-engine"
-        });
-    }
     p
 }
 
@@ -45,10 +37,7 @@ fn binary_path() -> std::path::PathBuf {
 fn duration_zero_runs_indefinitely_until_killed() {
     let bin = binary_path();
     if !bin.exists() {
-        eprintln!(
-            "forgum-engine binary not found at {}; skipping",
-            bin.display()
-        );
+        eprintln!("forgum binary not found at {}; skipping", bin.display());
         return;
     }
 
@@ -69,7 +58,7 @@ fn duration_zero_runs_indefinitely_until_killed() {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .expect("spawn forgum-engine");
+        .expect("spawn forgum");
 
     // Wait 2 s. With `duration=0`, the engine must still be running.
     std::thread::sleep(Duration::from_secs(2));

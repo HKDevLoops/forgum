@@ -540,3 +540,13 @@ forgum config --tui
 4. **Memory Constraint**: Any render loop modifications must strictly operate with zero heap allocations and maintain <100MB resident RAM.
 5. **No Autonomous Tagging**: Contributors and automation scripts must never autonomously bump versions or create Git tags without explicit user authorization.
 6. **Release & Upgrader Audit Invariant**: All releases, tag creation, script edits, and manifest synchronizations must strictly follow [`docs/RELEASE_AND_UPGRADE_AUDIT_MAP.md`](file:///Z:/Projects/Forgum/docs/RELEASE_AND_UPGRADE_AUDIT_MAP.md), verifying dual-branch push (`dev` + `main`), triplet tags (`vX.Y.Z-beta`, `X.Y.Z-beta`, `X.Y.Zbeta`), prebuilt asset availability, and 0 CRLF carriage returns.
+
+---
+
+## 7. Contact-Locked Quadruped Gait (2026-12-06)
+
+- **Pure contact trajectory**: `contact_leg_pose()` in `crates/engine/src/kinematics.rs` resolves stance/swing from displacement and the existing `QuadrupedLegPartition` offsets. During stance, relative foot motion cancels body translation so world-space contact remains fixed; swing uses a smooth return with bounded lift.
+- **Renderer integration**: `WalkEffect` in `crates/engine/src/effects.rs` applies the pose to detected leg cells while excluding the independently animated tail. Only the five authentic limb strokes (`|`, `/`, `\`, `(`, `)`) are permitted; no random glyph swapping, duplicate bleed cells, or alternate mascots are introduced.
+- **Count and boundary safety**: Contact displacement is clamped when an on-screen glyph would cross the viewport edge. Tail swish output is capped to the original non-space tail length so animation cannot inflate the mascot's glyph count.
+- **Verification**: Pure tests cover stance lock, swing lift, reverse travel, and limb decoupling. Renderer tests cover swing flexion, physical translation, and no glyph-count inflation. Deterministic golden hashes were updated only after real maximized-terminal visual review.
+- **Live evidence**: Alacritty/CUA captures cover float, articulated walk, clean shell return, TUI help/navigation, and `ZQ` exit. The TUI remains modeless and the speech-bubble path is unchanged.

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+- Contact-locked quadruped walk articulation: `contact_leg_pose` helper in `crates/engine/src/kinematics.rs` with per-limb `relative_x`, `velocity_x`, `subcell_x`, `coverage`; render path in `effects.rs` shades each leg glyph from its own subcell offset (no shared body offset).
+- Hermes `.planning/graphs` rebuild: 5,619 nodes / 10,430 edges / 296 communities (gsd-graphify, 2026-12-06). Task board `forgum` (kanban) + `docs/HERMES_KANBAN.md` (NVIDIA-NIM-only routing, Artificial Analysis model tiers).
+- Unit/integration coverage for the seasonal-theme fallback (`seasonal_theme_for`) and contact-leg kinematics (continuity, stance lock, swing lift, velocity sign, subcell bounds).
+
+### Fixed
+- `cli::tests::test_effect_animal_natural_and_aliases` no longer reads the host machine's `~/.config/forgum/config.json` (test isolation).
+- Ordinary winter dates no longer resolve to an empty seasonal theme.
+
+### Changed
+- Per-limb subpixel coverage for animated leg glyphs instead of one global body sub-offset.
+
+---
+
 ## [0.0.15-beta] - 2026-10-31
 
 ### Added

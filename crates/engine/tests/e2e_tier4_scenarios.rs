@@ -1,12 +1,9 @@
 //! Tier 4: Real-World Application Scenarios
 //!
-//! Validates >= 5 realistic end-to-end CLI workflows across shells and terminal environments:
-//! 1. Shell Prompt Login & Initialization Workflow (init bash/pwsh, marker isolation, sweep)
-//! 2. Classic Unix Pipeline Integration (piping command output into 'forgum say')
-//! 3. Mascot Engine Health & Doctor Diagnostics ('forgum doctor' / 'checkhealth')
-//! 4. Daemon Lifecycle & Remote Control ('forgum status', 'forgum stop')
-//! 5. Classic Cowsay Drop-in Replacement with Custom Eyes & Tongue
-//! 6. Mascot Catalog Listing & Taxonomy Verification ('forgum list animals')
+//! Validates realistic end-to-end CLI workflows across shells and terminal environments.
+
+mod common;
+use common::*;
 
 use assert_cmd::Command;
 use forgum_engine::cow;
@@ -219,5 +216,203 @@ fn t4_scenario_06_mascot_catalog_listing() {
         ALL_MASCOTS.len(),
         132,
         "Biome registry must contain exactly 132 mascots"
+    );
+}
+
+// =========================================================================
+// Scenario 7: Shell Startup Greeting (Fastfetch mode)
+// =========================================================================
+
+#[test]
+fn t4_scenario_07_shell_startup_greeting_fastfetch_mode() {
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "Welcome to Forgum Shell Greeting",
+    ]);
+    let start = std::time::Instant::now();
+    let output = cmd.output().expect("execute shell startup greeting");
+    assert!(
+        output.status.success(),
+        "Startup greeting must exit with code 0"
+    );
+    assert!(
+        start.elapsed().as_secs() < 5,
+        "Fastfetch greeting must exit immediately without blocking stdin"
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Welcome to Forgum Shell Greeting"),
+        "Banner output must contain greeting message"
+    );
+    assert!(
+        stdout.contains('_') && stdout.contains('|'),
+        "Banner output must format message in ASCII speech bubble"
+    );
+}
+
+// =========================================================================
+// Scenario 8: Malicious CWE-150 Terminal Escape Injection Resistance
+// =========================================================================
+
+#[test]
+fn t4_scenario_08_cwe150_injection_attack_resistance() {
+    // Attack payload containing:
+    // 1. OSC 52 clipboard exfiltration attempt
+    // 2. OSC 0 window title hijack attempt
+    // 3. CSI terminal reset / clear screen sequence
+    // 4. C0 bell and backspace characters
+    // 5. Trojan Source BiDi override marker
+    let attack_payload = "SafePrefix\x1b]52;c;c3VkbSBybSAtcmYgLyo=\x07\x1b]0;PWNED_TITLE\x07\x1b[2J\x1b[1;1H\x07\x08\u{202E}Trojan\u{202C}SafeSuffix";
+
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0", attack_payload]);
+    let output = cmd.output().expect("execute with CWE-150 attack payload");
+    assert!(
+        output.status.success(),
+        "Engine must survive malicious payload without crash"
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Neutralized security checks:
+    assert!(
+        !stdout.contains("\x1b]52;"),
+        "OSC 52 sequence must be neutralized"
+    );
+    assert!(
+        !stdout.contains("\x1b]0;"),
+        "OSC 0 title command must be neutralized"
+    );
+    assert!(
+        !stdout.contains('\u{202E}'),
+        "BiDi override byte must be stripped"
+    );
+    assert!(!stdout.contains('\x07'), "Bell character must be stripped");
+    assert!(
+        !stdout.contains('\x08'),
+        "Backspace character must be stripped"
+    );
+
+    // Safe textual payload content is preserved
+    assert!(
+        stdout.contains("SafePrefix"),
+        "Legitimate text must be preserved"
+    );
+    assert!(
+        stdout.contains("SafeSuffix"),
+        "Legitimate text must be preserved"
+    );
+}
+
+// =========================================================================
+// Scenario 9: Configuration File Override & Presets
+// =========================================================================
+
+#[test]
+fn t4_scenario_09_config_file_override_precedence() {
+    // Config file specifies tux and 30 FPS
+    let env = TestEnv::with_config(r#"{"cow":"tux","fps":30}"#, "json");
+    let mut cmd = env.cmd();
+    // CLI arguments override with dragon and 60 FPS
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--cow",
+        "dragon",
+        "--fps",
+        "60",
+        "CLI Precedence Test",
+    ]);
+    let output = cmd.output().expect("execute with config override");
+    assert!(output.status.success());
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("CLI Precedence Test"),
+        "Output must contain message"
+    );
+    // Dragon mascot has distinct ASCII horn / wing contours compared to tux
+    assert!(stdout.contains('/'), "Output must render mascot contours");
+}
+
+// =========================================================================
+// Scenario 10: CI Non-Interactive Headless Execution
+// =========================================================================
+
+#[test]
+fn t4_scenario_10_ci_noninteractive_headless_execution() {
+    let mut cmd = forgum_cmd();
+    cmd.env("CI", "1");
+    cmd.env("TERM", "dumb");
+    cmd.args(["--banner", "--duration", "0", "CI Non-Interactive Run"]);
+    let output = cmd.output().expect("execute in CI mode");
+    assert!(
+        output.status.success(),
+        "CI execution must succeed headlessly"
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("CI Non-Interactive Run"),
+        "Headless execution must emit standard output"
+    );
+}
+
+// =========================================================================
+// Scenario 11: Split-Scroll Isolation & Clean Cleanup
+// =========================================================================
+
+#[test]
+fn t4_scenario_11_split_scroll_isolation_and_clean_cleanup() {
+    // 1. Run split-scroll session
+    let mut cmd = forgum_cmd();
+    cmd.args([
+        "--banner",
+        "--duration",
+        "0",
+        "--split-scroll",
+        "--split-mode",
+        "decstbm",
+        "--reserve-rows",
+        "10",
+        "Split Isolation",
+    ]);
+    let output = cmd.output().expect("execute split scroll");
+    assert!(
+        output.status.success(),
+        "Split scroll banner must exit cleanly"
+    );
+
+    // 2. Perform sweep / cleanup
+    let mut sweep_cmd = forgum_cmd();
+    sweep_cmd.arg("sweep");
+    let sweep_out = sweep_cmd.output().expect("execute sweep");
+    assert!(
+        sweep_out.status.success(),
+        "Terminal sweep must restore margins"
+    );
+}
+
+// =========================================================================
+// Scenario 12: Pipeline Stdin JSON Scene Redirection
+// =========================================================================
+
+#[test]
+fn t4_scenario_12_pipeline_stdin_json_scene_redirection() {
+    let scene_json = r#"{"cow":"dragon","text":"Fire and code","color_mode":"natural"}"#;
+    let mut cmd = forgum_cmd();
+    cmd.args(["--banner", "--duration", "0"]);
+    cmd.write_stdin(scene_json);
+    let output = cmd.output().expect("execute stdin json scene");
+    assert!(output.status.success(), "Piped JSON scene must succeed");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Fire and code"),
+        "Rendered scene must contain piped message text"
     );
 }

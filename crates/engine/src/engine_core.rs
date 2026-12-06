@@ -609,6 +609,12 @@ impl SimState {
         self.effect
             .render_subpixel(&mut self.fb, self.elapsed, alpha);
 
+        // Apply Subpixel Morphological Anti-Aliasing (SMAA) post-processing filter if enabled
+        if self.config.smaa {
+            let smaa = crate::pixel_engine::SmaaFilter::default();
+            smaa.apply_to_framebuffer(&mut self.fb);
+        }
+
         // Apply Color Vision Deficiency (CVD) translation filter if configured
         if let Some(ref cb_str) = self.config.colorblind_mode {
             let mode = forgum_platform::ColorblindMode::from_str_loose(cb_str);
