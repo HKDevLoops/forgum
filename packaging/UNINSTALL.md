@@ -236,17 +236,21 @@ Forgum stores config, daemon state, and optional custom data. Remove these to wi
 ### Windows
 
 ```powershell
-# Remove config and data
-Remove-Item -Recurse -Force "$env:APPDATA\Forgum"
+# Remove the unified config, data, logs, and runtime root
+Remove-Item -Recurse -Force "$env:USERPROFILE\.config\forgum"
 
-# Remove daemon state (if daemon was running)
-Remove-Item -Recurse -Force "$env:TEMP\Forgum"
+# Remove legacy pre-ADR-001 state, if it is still present
+Remove-Item -Recurse -Force "$env:APPDATA\Forgum" 2>$null
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Forgum\Logs" 2>$null
+Remove-Item -Recurse -Force "$env:TEMP\Forgum" 2>$null
 
 # Remove PowerShell module (if installed)
 Remove-Module Forgum -ErrorAction SilentlyContinue
 $modulePath = "$env:PSModulePath" -split ';' -match [regex]::escape($env:APPDATA)
 Remove-Item -Recurse -Force "$env:APPDATA\PowerShell\Modules\Forgum" 2>$null
 ```
+
+> **Note:** Forgum now stores *all* Windows state (config, data, logs, and runtime) under the single `%USERPROFILE%\.config\forgum` root. The `%APPDATA%\Forgum`, `%LOCALAPPDATA%\Forgum\Logs`, and `%TEMP%\Forgum` removals above only clean up leftovers from installs that predate the unified root, and are safe to run when those directories no longer exist. `forgum uninstall --method purge` performs the same cleanup automatically.
 
 ### macOS / Linux
 
@@ -304,8 +308,12 @@ scoop uninstall forgum 2>$null
 winget uninstall HKDevLoops.Forgum 2>$null
 choco uninstall forgum -removeall 2>$null
 
-# Config & data
+# Config & data (unified root)
+Remove-Item -Recurse -Force "$env:USERPROFILE\.config\forgum" 2>$null
+
+# Legacy pre-ADR-001 state
 Remove-Item -Recurse -Force "$env:APPDATA\Forgum" 2>$null
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Forgum\Logs" 2>$null
 Remove-Item -Recurse -Force "$env:TEMP\Forgum" 2>$null
 Remove-Module Forgum -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force "$env:APPDATA\PowerShell\Modules\Forgum" 2>$null

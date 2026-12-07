@@ -993,10 +993,7 @@ pub fn detect_utf8_support() -> bool {
         }
         #[allow(unsafe_code)]
         let cp = unsafe { windows_sys::Win32::System::Console::GetConsoleOutputCP() };
-        if cp == 65001 {
-            return true;
-        }
-        false
+        cp == 65001
     }
     #[cfg(unix)]
     {

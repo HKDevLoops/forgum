@@ -39,6 +39,14 @@ pub struct FetchInfo {
     pub accel: String,
 }
 
+/// Basename of an env-derived shell path (e.g. `$SHELL`), sanitized for terminal display.
+fn shell_name_from_env_path(path: &str) -> Option<String> {
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(|f| f.to_str())
+        .map(crate::sanitize::terminal_text)
+}
+
 impl FetchInfo {
     /// Collect all system information quickly with zero-panic fallbacks.
     pub fn collect() -> Self {
@@ -56,24 +64,32 @@ impl FetchInfo {
         let user = std::env::var("USER")
             .or_else(|_| std::env::var("USERNAME"))
             .unwrap_or_else(|_| "user".to_string());
+        let user = crate::sanitize::terminal_text_single_line(&user);
 
         let host = std::env::var("HOSTNAME")
             .or_else(|_| std::env::var("COMPUTERNAME"))
             .unwrap_or_else(|_| "localhost".to_string());
+        let host = crate::sanitize::terminal_text_single_line(&host);
 
         let os_name = System::name()
             .ok()
             .unwrap_or_else(|| std::env::consts::OS.to_string());
         let os_version = System::os_version().ok().unwrap_or_default();
+        // S-2: OS/kernel/CPU/GPU display strings are externally-derived
+        // (sysinfo/cmdline) — neutralize at construction.
+        let os_name = crate::sanitize::terminal_text_single_line(&os_name);
+        let os_version = crate::sanitize::terminal_text_single_line(&os_version);
         let os = if os_version.is_empty() {
             os_name
         } else {
             format!("{os_name} {os_version}")
         };
 
-        let kernel = System::kernel_version()
-            .ok()
-            .unwrap_or_else(|| "unknown".to_string());
+        let kernel = crate::sanitize::terminal_text_single_line(
+            &System::kernel_version()
+                .ok()
+                .unwrap_or_else(|| "unknown".to_string()),
+        );
         let arch = std::env::consts::ARCH.to_string();
 
         let uptime_secs = System::uptime().unwrap_or(0);
@@ -100,19 +116,16 @@ impl FetchInfo {
             format!("{} active ({})", active_pms.len(), active_pms.join(", "))
         };
 
-        let shell = forgum_platform::shell::Shell::detect_current_shell()
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| {
-                std::env::var("SHELL")
-                    .ok()
-                    .and_then(|p| {
-                        std::path::Path::new(&p)
-                            .file_name()
-                            .and_then(|f| f.to_str())
-                            .map(String::from)
-                    })
-                    .unwrap_or_else(|| "sh".to_string())
-            });
+        let shell = crate::sanitize::terminal_text_single_line(
+            &forgum_platform::shell::Shell::detect_current_shell()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| {
+                    std::env::var("SHELL")
+                        .ok()
+                        .and_then(|p| shell_name_from_env_path(&p))
+                        .unwrap_or_else(|| "sh".to_string())
+                }),
+        );
 
         let emulator = detect_terminal_emulator();
         let color_lvl = match detect_color_level() {
@@ -120,14 +133,18 @@ impl FetchInfo {
             ColorLevel::Ansi256 => "ANSI 256",
             ColorLevel::Ansi8 => "ANSI 8",
         };
-        let terminal = format!("{} ({})", emulator.name(), color_lvl);
+        let terminal = crate::sanitize::terminal_text_single_line(&format!(
+            "{} ({})",
+            emulator.name(),
+            color_lvl
+        ));
 
         let cpu = if let Some(ref sys) = sys_opt {
             let cpus = sys.cpus();
             if cpus.is_empty() {
                 "Unknown CPU".to_string()
             } else {
-                let brand = cpus[0].brand().trim();
+                let brand = crate::sanitize::terminal_text_single_line(cpus[0].brand().trim());
                 format!("{} ({} cores)", brand, cpus.len())
             }
         } else {
@@ -155,7 +172,11 @@ impl FetchInfo {
                     .iter()
                     .map(|g| {
                         let vram = g.vram_formatted();
-                        format!("{} [{}] ({vram})", g.name, g.architecture)
+                        format!(
+                            "{} [{}] ({vram})",
+                            crate::sanitize::terminal_text_single_line(&g.name),
+                            crate::sanitize::terminal_text_single_line(&g.architecture)
+                        )
                     })
                     .collect()
             }
@@ -453,6 +474,14 @@ pub fn run_live_fetch(cow_name: Option<&str>, palette_override: Option<&str>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_name_from_env_path_neutralizes_osc52() {
+        use crate::sanitize::test_helpers::{assert_no_terminal_injection, OSC52_FIXTURE};
+        let out = shell_name_from_env_path(&format!("/usr/bin/sh{OSC52_FIXTURE}")).unwrap();
+        assert_no_terminal_injection(&out);
+        assert_eq!(out, "sh");
+    }
 
     #[test]
     fn test_collect_fetch_info_succeeds_without_panics() {

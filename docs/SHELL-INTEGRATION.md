@@ -182,7 +182,7 @@ Forgum detects 18 terminal emulators and 4 terminal multiplexers via deep enviro
 
 ### Configuration & CLI Controls
 
-You can control split shell behavior via CLI arguments or through the central configuration file (`~/.config/forgum/config.json` or `%APPDATA%\Forgum\config.json`).
+You can control split shell behavior via CLI arguments or through the central configuration file (`~/.config/forgum/config.json` on Linux/macOS, or `%USERPROFILE%\.config\forgum\config.json` on Windows — the unified Windows root).
 
 #### CLI Arguments
 

@@ -85,7 +85,7 @@ $env:FORGUM_TELEMETRY = "0"
 
 Starting in `0.0.8-beta`, Forgum records an **isolated, local-only tally** stored on your machine in:
 - **Linux/macOS**: `~/.config/forgum/stats.json`
-- **Windows**: `%APPDATA%\forgum\stats.json`
+- **Windows**: `%USERPROFILE%\.config\forgum\stats.json` *(the same unified root as the configuration file)*
 
 This file is 100% private and never transmitted anywhere. It provides an offline summary of your local client interactions:
 ```json

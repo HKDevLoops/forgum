@@ -7,6 +7,114 @@ use std::io::Write;
 
 use crate::protocol::SceneConfig;
 
+/// Canonicalize a raw `split_mode` value (CLI, config file, or TUI) to the
+/// single vocabulary the engine dispatches on.
+///
+/// Canonical values: `auto`, `decstbm`, `bounded`, `native`, `precmd`,
+/// `disabled`. Historical aliases are folded in so old configs and TUI
+/// cycles keep working: `seamless` -> `decstbm`, `precmd-fallback` /
+/// `precmd_fallback` -> `precmd`, `native-api` / `native_split` /
+/// `native-split` -> `native`. Unknown values return `None`.
+#[must_use]
+pub fn canonical_split_mode(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => Some("auto"),
+        "decstbm" | "seamless" => Some("decstbm"),
+        "bounded" => Some("bounded"),
+        "native" | "native-api" | "native_split" | "native-split" => Some("native"),
+        "precmd" | "precmd-fallback" | "precmd_fallback" => Some("precmd"),
+        "disabled" => Some("disabled"),
+        _ => None,
+    }
+}
+
+/// Normalize an optional raw `split_mode` to its canonical string form.
+/// `None`/empty/`none` normalize to `None` (engine default = auto behavior).
+#[must_use]
+pub fn normalize_split_mode_value(raw: Option<&str>) -> Option<String> {
+    let raw = raw?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    canonical_split_mode(trimmed).map(str::to_string)
+}
+
+/// How a render invocation should be dispatched given the effective scene.
+/// SINGLE source of truth for `banner` + `split_mode` routing in the runner:
+/// config-file values land in `SceneConfig` (via `build_scene_config`), so
+/// dispatching on the scene alone makes both CLI flags and config keys real.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitDispatch {
+    /// Full-screen foreground loop.
+    Foreground,
+    /// Inline banner loop (no alternate screen). Selected by `banner = true`
+    /// in config/CLI, or `split_mode = "precmd"` (prompt-redraw fallback).
+    Banner,
+    /// Native multiplexer pane split (tmux/wezterm/wt.exe via platform plan).
+    Native,
+    /// Background loop with DECSTBM margins (split-scroll).
+    Background,
+}
+
+/// Resolve the render dispatch for a scene. Precedence:
+/// banner/precmd > disabled > native > decstbm/bounded/background > foreground.
+///
+/// R-2: an explicit `split_mode = "native"` selects the native split on
+/// its own (config-file or CLI) — it no longer also requires
+/// `split_scroll`/`background`/`reserve_rows`/`split_ratio`/
+/// `shell_attach_mode = "split"`. If the native pane cannot be spawned,
+/// the runner's final dispatch maps `Native` to the DECSTBM background
+/// loop, matching the "falling back to standard DECSTBM split" message.
+#[must_use]
+pub fn resolve_split_dispatch(config: &SceneConfig) -> SplitDispatch {
+    let mode = config.split_mode.as_deref().and_then(canonical_split_mode);
+    if config.banner || mode == Some("precmd") {
+        return SplitDispatch::Banner;
+    }
+    if mode == Some("disabled") {
+        return if config.background {
+            SplitDispatch::Background
+        } else {
+            SplitDispatch::Foreground
+        };
+    }
+    if mode == Some("native") {
+        return SplitDispatch::Native;
+    }
+    if config.background
+        || config.split_scroll
+        || mode == Some("decstbm")
+        || mode == Some("bounded")
+    {
+        return SplitDispatch::Background;
+    }
+    SplitDispatch::Foreground
+}
+
+/// Strip every `--split-mode` flag (both `--split-mode value` and
+/// `--split-mode=value` forms) from an argv tail, for native-split
+/// child forwarding (R-3). The child must not re-enter native-split
+/// spawning, and the flag's value must not leak as a stray positional
+/// (message text). A bare token `"native"` that is not a flag value is
+/// user text and is preserved.
+#[must_use]
+pub fn strip_split_mode_flag(args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut iter = args.iter().peekable();
+    while let Some(arg) = iter.next() {
+        if arg == "--split-mode" {
+            let _ = iter.next(); // consume its value, whatever form it takes
+            continue;
+        }
+        if arg.starts_with("--split-mode=") {
+            continue;
+        }
+        out.push(arg.clone());
+    }
+    out
+}
+
 /// Format the DECSTBM escape sequence to set scroll margins between `top` and `bottom` (1-indexed).
 #[inline]
 #[must_use]
@@ -53,7 +161,8 @@ pub fn compute_reserved_dimensions_with_cols(
     mascot_cols: usize,
     config: &SceneConfig,
 ) -> (usize, usize) {
-    let bounded_split = config.split_mode.as_deref() == Some("bounded");
+    let bounded_split =
+        config.split_mode.as_deref().and_then(canonical_split_mode) == Some("bounded");
     let cols = if let Some(rc) = config.reserve_cols {
         (rc as usize).min(total_cols).max(20)
     } else if bounded_split && mascot_cols > 0 {
@@ -260,5 +369,92 @@ mod tests {
         let (cols15, rows15) = compute_reserved_dimensions(15, 15, 6, &config);
         assert_eq!(cols15, 20);
         assert_eq!(rows15, 6);
+    }
+
+    #[test]
+    fn split_mode_canonicalization_aliases() {
+        assert_eq!(canonical_split_mode("seamless"), Some("decstbm"));
+        assert_eq!(canonical_split_mode("precmd-fallback"), Some("precmd"));
+        assert_eq!(canonical_split_mode("native-api"), Some("native"));
+        assert_eq!(canonical_split_mode(" BOUNDED "), Some("bounded"));
+        assert_eq!(canonical_split_mode("bogus"), None);
+        assert_eq!(
+            normalize_split_mode_value(Some("auto")).as_deref(),
+            Some("auto")
+        );
+        assert_eq!(normalize_split_mode_value(Some("none")), None);
+        assert_eq!(normalize_split_mode_value(None), None);
+    }
+
+    #[test]
+    fn split_dispatch_banner_from_config_and_modes() {
+        let mut cfg = SceneConfig::default();
+        cfg.banner = true;
+        assert_eq!(resolve_split_dispatch(&cfg), SplitDispatch::Banner);
+
+        let mut cfg = SceneConfig::default();
+        cfg.split_mode = Some("precmd".into());
+        assert_eq!(resolve_split_dispatch(&cfg), SplitDispatch::Banner);
+
+        let mut cfg = SceneConfig::default();
+        cfg.split_mode = Some("disabled".into());
+        cfg.split_scroll = true;
+        assert_eq!(resolve_split_dispatch(&cfg), SplitDispatch::Foreground);
+
+        let mut cfg = SceneConfig::default();
+        cfg.split_mode = Some("decstbm".into());
+        assert_eq!(resolve_split_dispatch(&cfg), SplitDispatch::Background);
+
+        let mut cfg = SceneConfig::default();
+        cfg.split_mode = Some("native".into());
+        cfg.split_scroll = true;
+        assert_eq!(resolve_split_dispatch(&cfg), SplitDispatch::Native);
+
+        // R-2: config-only native (no other split flag) is not dead.
+        let mut cfg = SceneConfig::default();
+        cfg.split_mode = Some("native".into());
+        assert_eq!(resolve_split_dispatch(&cfg), SplitDispatch::Native);
+
+        assert_eq!(
+            resolve_split_dispatch(&SceneConfig::default()),
+            SplitDispatch::Foreground
+        );
+    }
+
+    #[test]
+    fn strip_split_mode_flag_handles_all_forms() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // `--split-mode=native` must not survive (child would re-spawn).
+        assert_eq!(
+            strip_split_mode_flag(&args(&["render", "--split-mode=native", "hi"])),
+            args(&["render", "hi"])
+        );
+        // Value forms are consumed, never leaked as positionals.
+        assert_eq!(
+            strip_split_mode_flag(&args(&["--split-mode", "native-api", "hi"])),
+            args(&["hi"])
+        );
+        assert_eq!(
+            strip_split_mode_flag(&args(&["--split-mode", "decstbm", "hi"])),
+            args(&["hi"])
+        );
+        // A bare "native" user-text token is preserved.
+        assert_eq!(
+            strip_split_mode_flag(&args(&["render", "native", "hi"])),
+            args(&["render", "native", "hi"])
+        );
+        // Trailing flag with no value does not panic.
+        assert_eq!(
+            strip_split_mode_flag(&args(&["render", "--split-mode"])),
+            args(&["render"])
+        );
+    }
+
+    #[test]
+    fn bounded_split_alias_bounds_columns() {
+        let mut config = SceneConfig::default();
+        config.split_mode = Some("bounded".into());
+        let (cols, _) = compute_reserved_dimensions_with_cols(120, 40, 10, 30, &config);
+        assert_eq!(cols, 34);
     }
 }

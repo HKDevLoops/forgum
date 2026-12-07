@@ -4,7 +4,7 @@ use crate::fortune;
 
 #[allow(dead_code)]
 pub(crate) fn strip_ansi(s: &str) -> String {
-    forgum_platform::strip_ansi_and_controls(s)
+    crate::sanitize::terminal_text(s)
 }
 
 #[allow(dead_code)]
@@ -45,6 +45,13 @@ pub fn render_status_line(max_len: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strip_ansi_neutralizes_osc52() {
+        use crate::sanitize::test_helpers::{assert_no_terminal_injection, OSC52_FIXTURE};
+        let out = strip_ansi(&format!("safe{OSC52_FIXTURE}"));
+        assert_no_terminal_injection(&out);
+    }
 
     #[test]
     fn strip_ansi_removes_sequences() {

@@ -3,8 +3,11 @@
 #
 # Precedence:
 #   1. $env:FORGUM_CONFIG (explicit override)
-#   2. Platform default: %APPDATA%\Forgum\config.json (Windows)
-#                       $XDG_CONFIG_HOME/Forgum/config.json (Linux/macOS)
+#   2. Platform default: %USERPROFILE%\.config\forgum\config.json (Windows)
+#                       $HOME/.config/forgum/config.json (Linux/macOS)
+#
+# The unified %USERPROFILE%\.config\forgum root (ADR-001) holds config, data,
+# logs, and runtime on Windows; it matches crates/platform/src/paths.rs.
 #
 # **The fix for BUG-C3**: $env:FORGUM_CONFIG is honored everywhere.
 
@@ -17,13 +20,15 @@ function Get-ForgumConfigPath {
         return $env:FORGUM_CONFIG
     }
 
+    # XDG first (mirrors paths.rs unix default_config_dir); on Windows
+    # USERPROFILE/HOME/APPDATA are checked by paths.rs in that order.
+    if ($env:XDG_CONFIG_HOME) {
+        return (Join-Path (Join-Path $env:XDG_CONFIG_HOME 'forgum') 'config.json')
+    }
+
     $home = if ($env:USERPROFILE) { $env:USERPROFILE } elseif ($env:HOME) { $env:HOME } else { $env:APPDATA }
     if ($home) {
         return (Join-Path (Join-Path (Join-Path $home '.config') 'forgum') 'config.json')
-    }
-
-    if ($env:XDG_CONFIG_HOME) {
-        return (Join-Path (Join-Path $env:XDG_CONFIG_HOME 'forgum') 'config.json')
     }
 
     $temp = if ($env:TEMP) { $env:TEMP } else { '/tmp' }

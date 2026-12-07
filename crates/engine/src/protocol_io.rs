@@ -64,6 +64,7 @@ pub fn read_scene(file: Option<&Path>, cleanup: bool) -> Result<SceneConfig, Pla
         })
         .map(|mut cfg| {
             cfg.validate();
+            crate::config::sanitize_config_strings(&mut cfg);
             cfg
         })
 }

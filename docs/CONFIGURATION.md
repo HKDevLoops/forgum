@@ -32,9 +32,23 @@ Forgum discovers configurations hierarchically. The default configuration file p
 
 | Operating System | Primary Configuration Path |
 | :--- | :--- |
-| **Windows** | `%USERPROFILE%\.config\forgum\config.json` *(or `.yaml` / `.toml`)*<br>`%LOCALAPPDATA%\Forgum\config.json` *(fallback)* |
+| **Windows** | `%USERPROFILE%\.config\forgum\config.json` *(or `.yaml` / `.toml`)* — single unified root *(ADR-001)* |
 | **Linux** | `~/.config/forgum/config.json` *(XDG Base Directory compliant)* |
-| **macOS** | `~/.config/forgum/config.json`<br>`~/Library/Application Support/forgum/config.json` |
+| **macOS** | `~/.config/forgum/config.json` *(or `$XDG_CONFIG_HOME/forgum/config.json` when set)* |
+
+> [!NOTE]
+> **Windows unified root (ADR-001).** On Windows, every Forgum path resolves under the single root `%USERPROFILE%\.config\forgum`:
+>
+> | Purpose | Path |
+> | :--- | :--- |
+> | Configuration file | `%USERPROFILE%\.config\forgum\config.json` *(or `.yaml` / `.toml`)* |
+> | Data (packs, completions, `thought_state.json`) | `%USERPROFILE%\.config\forgum\` |
+> | Logs | `%USERPROFILE%\.config\forgum\logs\` |
+> | Runtime state (daemon socket/state) | `%USERPROFILE%\.config\forgum\runtime\` |
+>
+> **Automatic migration:** on the first run after upgrading from a pre-ADR-001 install, Forgum migrates legacy state from `%APPDATA%\Forgum`, `%LOCALAPPDATA%\Forgum\Logs`, and `%TEMP%\Forgum` into the unified root. The migration is one-shot and backup-preserving: a full snapshot is kept under `%USERPROFILE%\.config\forgum\legacy-backup\<timestamp>\`, existing files are never overwritten, and nothing is deleted from the legacy locations.
+>
+> **Environment overrides:** `FORGUM_CONFIG` (configuration file), `FORGUM_DATA` (data directory), `FORGUM_RUNTIME` (runtime directory), and `FORGUM_LOG` (log directory) each override the corresponding default. Setting `FORGUM_CONFIG` also skips the automatic legacy migration.
 
 > [!TIP]
 > You can override the configuration file path at any time using the `FORGUM_CONFIG` environment variable or the `--config <path>` command-line flag:
@@ -157,17 +171,15 @@ forgum config fps 60
 | Field | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `cow` | `string` | `"default"` | Mascot identifier (e.g. `default`, `dragon`, `tux`, `corgi`, `random`) |
-| `animation_type` | `string` | `"animal_natural"` | Kinematic motion (`walk`, `breathe`, `float`, `fly`, `talk`, `sway`, `pulse`) |
-| `environment` | `string` | `"pasture"` | Atmospheric particle emitter (`pasture`, `inferno`, `ocean`, `space`, `none`) |
-| `road` | `string` | `"dirt"` | Ground / road style (`dirt`, `cobblestone`, `magma`, `ice`, `none`) |
-| `mountain` | `string` | `"hills"` | Procedural horizon style (`hills`, `peaks`, `volcano`, `skyline`, `none`) |
-| `color_mode` | `string` | `"natural"` | Coloring engine (`natural`, `rainbow`, `solid`, `none`) |
-| `fps` | `integer` | `30` | Target frame rate (1-120) |
-| `duration` | `integer` | `3` | Playback duration in seconds (0 = infinite in background) |
-| `shell_attach_mode` | `string` | `"split"` | Shell rendering mode (`split`, `banner`, `reactive`, `manual`) |
-| `split_mode` | `string` | `"seamless"` | Split viewport mode (`seamless`, `decstbm`, `native-api`, `precmd-fallback`, `disabled`) |
-| `editor` | `string` | `"nvim"` | Preferred text editor for logs (`forgum log -o`) and configs; falls back gracefully to detected editors |
+| `animation_type` | `string` | Unset (falls back to `effect`; `"default"` = mascot DNA) | Kinematic motion (`walk`, `breathe`, `float`, `fly`, `talk`, `sway`, `pulse`) |
+| `environment` | `string` | Per-mascot archetype (unset) | Atmospheric particle emitter (`pasture`, `inferno`, `ocean`, `arctic`, `city`, `forest`, `savanna`, `swamp`, `space`, `cyber`, `graveyard`, `jurassic`, `hive`, `throne`, `none`) |
+| `road` | `string` | Per-mascot archetype (unset) | Ground / road style (`dirt`, `cobblestone`, `magma`, `ice`, `seabed`, `sidewalk`, `roof`, `grid`, `crypt`, `savanna`, `mud`, `tracks`, `checkerboard`, `none`) |
+| `mountain` | `string` | Per-mascot archetype (unset) | Procedural horizon style (`hills`, `peaks`, `volcano`, `iceberg`, `skyline`, `seamount`, `plateau`, `crater`, `gothic`, `castle`, `garden`, `none`) |
+| `color_mode` | `string` | `"natural"` | Coloring engine (`natural`, `animal_natural`, `animal`, `rainbow`, `solid`, `none`; custom hex gradient via `palette`) |
+| `fps` | `integer` | `30` | Target frame rate (1–240) |
+| `duration` | `integer` | `0` | Playback duration in seconds (0 = infinite in background) |
+| `shell_attach_mode` | `string` | `"banner"` | Shell rendering mode (`startup`, `prompt`, `clear`, `split`, `pane`) |
+| `split_mode` | `string` | Unset (`auto` detection) | Split viewport mode (`decstbm`, `native`, `precmd`, `seamless`, `bounded`, `disabled`, `auto`) |
+| `editor` | `string` | `"auto"` | Preferred text editor for logs (`forgum logs -o`) and configs; falls back gracefully to detected editors |
 | `telemetry` | `boolean` | `true` | Anonymous aggregate motivation counter opt-in (zero personal data) |
 | `auto_render_on_prompt` | `boolean` | `true` | Automatically render mascot on each prompt execution |
-| `startup_animation` | `boolean` | `true` | Play animation on new terminal window spawn |
-| `startup_animation_once_per_day` | `boolean` | `false` | Limit startup animation to once per calendar day |

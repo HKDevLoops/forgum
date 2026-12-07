@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Contact-locked quadruped walk articulation: `contact_leg_pose` helper in `crates/engine/src/kinematics.rs` with per-limb `relative_x`, `velocity_x`, `subcell_x`, `coverage`; render path in `effects.rs` shades each leg glyph from its own subcell offset (no shared body offset).
 - Hermes `.planning/graphs` rebuild: 5,619 nodes / 10,430 edges / 296 communities (gsd-graphify, 2026-12-06). Task board `forgum` (kanban) + `docs/HERMES_KANBAN.md` (NVIDIA-NIM-only routing, Artificial Analysis model tiers).
 - Unit/integration coverage for the seasonal-theme fallback (`seasonal_theme_for`) and contact-leg kinematics (continuity, stance lock, swing lift, velocity sign, subcell bounds).
+- Windows unified config root auto-migration (ADR-001): consolidated `%APPDATA%\forgum` and `%USERPROFILE%\.config\forgum` into single `%USERPROFILE%\.config\forgum` root with automatic migration on first launch.
+- Seasonal winter fallback: bare frosted boughs and snow scenery auto-render when `--season winter` is selected on off-season dates, preventing empty thematic renders.
+- `render_mode`, `smaa`, and `aniso` CLI flag wiring: `--render-mode <ascii|half-block|braille|hybrid>`, `--smaa` toggle, and `--aniso <1..16>` properly wired from CLI through config to pixel engine sampler.
+- CWE-150 sanitization boundary: single sanitize.rs boundary stripping all C0 controls (0x00–0x1F except \n/\t), DEL (0x7F), and C1 single-byte controls (0x80–0x9F including 0x9B CSI) from all externally-controlled terminal text before display or logging.
 
 ### Fixed
 - `cli::tests::test_effect_animal_natural_and_aliases` no longer reads the host machine's `~/.config/forgum/config.json` (test isolation).
@@ -20,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Per-limb subpixel coverage for animated leg glyphs instead of one global body sub-offset.
+- DEC-2026 presenter + FramePacer (feature-gated): Dec2026Presenter in renderer.rs and LiquidFrameGovernor (=FramePacer) in engine_core.rs wired through feature gates for DEC Mode 2026 synchronized updates and hybrid frame pacing.
+- Shell startup guards: per-shell precmd/startup safety skips (NO_COLOR, CI, reduced motion, non-TTY detection) baked into generated hooks across all 15 shells; init.rs generates __FORGUM_SKIP/-$__ForgumSkip gates that suppress auto-render on init|install|setup|wizard|installer|uninstall|remove|deorbit|uninstaller|update|upgrade|tui|menu|ui|studio|logs|log|view-logs|show-logs|diagnose|triage|bugradar|checkhealth|health|doctor|completions|list|options|ls|show|config|status|status-line|fortune|control|remote|profile|render|think|clean|preset|herd|theme|demo|showcase|say|timer|battle|arena|rps-battle|rps|image|tmux|zellij|wezterm|screen|sweep|stop|kill|halt|reset|unreserve|clear-margins|clear_margins|help subcommands only.
 
 ---
 

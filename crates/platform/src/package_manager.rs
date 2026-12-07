@@ -2185,6 +2185,11 @@ pub fn detect_git_status(target_channel: ReleaseChannel) -> Option<GitRepoStatus
         .map(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
         .unwrap_or(false);
 
+    // CWE-150: git-derived branch text must never carry terminal escapes.
+    let branch = crate::encoding::strip_ansi_and_controls(&branch);
+    // I-P3: same treatment for the adjacent commit field.
+    let local_commit = crate::encoding::strip_ansi_and_controls(&local_commit);
+
     let remote_branch = match target_channel {
         ReleaseChannel::Dev => "dev".to_string(),
         ReleaseChannel::Alpha => {
@@ -2259,7 +2264,9 @@ pub fn check_git_updates(status: &mut GitRepoStatus) -> Result<(), String> {
         .output()
     {
         if out.status.success() {
-            let summary = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let summary = crate::encoding::strip_ansi_and_controls(
+                String::from_utf8_lossy(&out.stdout).trim(),
+            );
             if !summary.is_empty() {
                 status.latest_remote_summary = Some(summary);
             }

@@ -47,7 +47,7 @@ fn parse_fortunes(content: &str, out: &mut Vec<String>) {
         // Standard fortune format: % separated
         for fortune in content.split('%') {
             let trimmed = fortune.trim();
-            let sanitized = forgum_platform::strip_ansi_and_controls(trimmed);
+            let sanitized = crate::sanitize::terminal_text(trimmed);
             if !sanitized.is_empty() {
                 out.push(sanitized);
             }
@@ -56,7 +56,7 @@ fn parse_fortunes(content: &str, out: &mut Vec<String>) {
         // Line-based format: each non-empty line is a fortune
         for line in content.lines() {
             let trimmed = line.trim();
-            let sanitized = forgum_platform::strip_ansi_and_controls(trimmed);
+            let sanitized = crate::sanitize::terminal_text(trimmed);
             if !sanitized.is_empty() {
                 out.push(sanitized);
             }
@@ -133,7 +133,13 @@ pub fn pick_fortune_distributed(fortunes: &[String], data_dir: &Path) -> Option<
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .filter(|s: &ThoughtDeckState| {
-            s.corpus_hash == corpus_hash && s.deck.len() == fortunes.len()
+            // S-6/Mandate D: deck *values* must be valid indices into the
+            // corpus, not just the right length — a hand-edited state
+            // with deck:[999,…] must fall back, never panic on draw.
+            s.corpus_hash == corpus_hash
+                && s.deck.len() == fortunes.len()
+                && s.deck.iter().all(|&i| i < fortunes.len())
+                && s.cursor <= s.deck.len()
         })
         .unwrap_or_else(|| {
             let mut deck: Vec<usize> = (0..fortunes.len()).collect();
@@ -193,6 +199,38 @@ pub fn random_fortune(data_dir: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_fortunes_neutralizes_osc52() {
+        use crate::sanitize::test_helpers::{assert_no_terminal_injection, OSC52_FIXTURE};
+        let mut out = Vec::new();
+        parse_fortunes(&format!("safe{OSC52_FIXTURE}\nplain"), &mut out);
+        assert_eq!(out.len(), 2);
+        for f in &out {
+            assert_no_terminal_injection(f);
+        }
+    }
+
+    #[test]
+    fn corrupt_deck_indices_fall_back_instead_of_panicking() {
+        // S-6: a hand-edited thought_state.json with out-of-range deck
+        // values (and matching corpus hash/length) must be discarded.
+        let dir = tempfile::TempDir::new().unwrap();
+        let fortunes: Vec<String> = vec!["a".into(), "b".into(), "c".into()];
+        let corrupt = ThoughtDeckState {
+            corpus_hash: compute_corpus_hash(&fortunes),
+            deck: vec![999, 0, 1],
+            cursor: 0,
+            last_drawn: None,
+        };
+        std::fs::write(
+            dir.path().join("thought_state.json"),
+            serde_json::to_string(&corrupt).unwrap(),
+        )
+        .unwrap();
+        let picked = pick_fortune_distributed(&fortunes, dir.path());
+        assert!(picked.is_some_and(|p| fortunes.contains(&p)));
+    }
 
     #[test]
     fn parse_percent_separated() {

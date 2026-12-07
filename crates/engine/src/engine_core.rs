@@ -266,20 +266,89 @@ impl LatestFrameHandoff {
     }
 }
 
+/// Maximum fixed-timestep integration steps one `step_simulation` call may
+/// run. At the 120 Hz fixed step this bounds catch-up work per rendered
+/// frame. R-1: the cap must cover a full [`MAX_FRAME_TIME`] clamp
+/// (0.25 s × 120 Hz = 30 steps) — the old cap of 8 (~66 ms) dropped steps
+/// below 15 FPS while `elapsed_secs` (scenery) advanced by the full
+/// frame dt, so physics/walk ran at ~60% speed against the scenery.
+/// 32 steps covers the clamp; any excess beyond that (only reachable
+/// when the accumulator is inflated outside `clamped_dt`) is *clamped*
+/// out of `elapsed_secs` in `drain_fixed` so the two clocks never
+/// desynchronise.
+pub const MAX_FIXED_STEPS_PER_FRAME: usize = 32;
+
+/// What a [`FramePacer`] should do to reach its next deadline. Pure/output
+/// of `plan(now)` so the pacing policy is testable without real sleeping
+/// (spin_sleep-style: coarse OS sleep, then a short spin tail for
+/// sub-millisecond jitter).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PacePlan {
+    /// Sleep coarsely for [`PacePlan::Sleep`] `coarse`, then spin for `spin`.
+    Sleep { coarse: Duration, spin: Duration },
+    /// Already inside the spin window: spin for `spin` only.
+    Spin { spin: Duration },
+    /// Deadline already passed by `late_by`. Missed beats are discarded
+    /// (resync), never replayed as a catch-up burst.
+    Overrun { late_by: Duration },
+}
+
+/// spin_sleep-style frame pacer: coarse `sleep_interruptible` for most of
+/// the frame period, a bounded spin tail for the last fraction, clamped
+/// simulation dt, and resync-on-stall (no catch-up bursts).
+///
+/// This is the former `LiquidFrameGovernor` under its task name; the alias
+/// below keeps battle/rps/TUI callers and existing tests source-compatible
+/// (no API break, Mandate: no TUI breakage).
 #[derive(Debug)]
-pub struct LiquidFrameGovernor {
+pub struct FramePacer {
     pub target_period: Duration,
     pub next_deadline: Instant,
     pub last_instant: Instant,
     pub accumulator: f64,
     pub elapsed_secs: f64,
+    /// Spin-tail window actually used (capped at half the period so very
+    /// high target rates still sleep coarsely first).
+    pub spin_window: Duration,
+    /// Times the deadline/accumulator were resynced after a stall.
+    pub resync_count: u64,
+    /// Times a frame finished at/past its deadline (overrun discarded).
+    pub overrun_count: u64,
+    /// Fixed steps clamped out of `elapsed_secs` because the per-frame
+    /// cap was exceeded (R-1: clamped, never silently desynchronised).
+    pub dropped_steps: u64,
 }
 
-impl LiquidFrameGovernor {
+/// Backward-compatible alias: the pre-Phase-1 name of [`FramePacer`].
+pub type LiquidFrameGovernor = FramePacer;
+
+impl FramePacer {
+    /// Frame period for `fps` (clamped to 1..=1000), integer nanoseconds so
+    /// 60/120/144/240 Hz targets are exact to the nanosecond.
+    #[must_use]
+    pub const fn period_for_fps(fps: u32) -> Duration {
+        let safe_fps = if fps == 0 {
+            1
+        } else if fps > 1000 {
+            1000
+        } else {
+            fps
+        };
+        Duration::from_nanos(1_000_000_000 / safe_fps as u64)
+    }
+
+    fn spin_for_period(period: Duration) -> Duration {
+        let half = period / 2;
+        if SPIN_WINDOW < half {
+            SPIN_WINDOW
+        } else {
+            half
+        }
+    }
+
     #[must_use]
     pub fn new(fps: u32) -> Self {
-        let safe_fps = fps.clamp(1, 1000);
-        let target_period = Duration::from_nanos(1_000_000_000 / u64::from(safe_fps));
+        let target_period = Self::period_for_fps(fps);
         let now = Instant::now();
         Self {
             target_period,
@@ -287,7 +356,19 @@ impl LiquidFrameGovernor {
             last_instant: now,
             accumulator: 0.0,
             elapsed_secs: 0.0,
+            spin_window: Self::spin_for_period(target_period),
+            resync_count: 0,
+            overrun_count: 0,
+            dropped_steps: 0,
         }
+    }
+
+    /// Pacer with an explicit spin-tail window (tests/diagnostics).
+    #[must_use]
+    pub fn with_spin_window(fps: u32, spin_window: Duration) -> Self {
+        let mut pacer = Self::new(fps);
+        pacer.spin_window = spin_window.min(pacer.target_period);
+        pacer
     }
 
     #[must_use]
@@ -314,49 +395,150 @@ impl LiquidFrameGovernor {
     }
 
     pub fn set_fps(&mut self, fps: u32) {
-        let safe_fps = fps.clamp(1, 1000);
-        self.target_period = Duration::from_nanos(1_000_000_000 / u64::from(safe_fps));
+        self.target_period = Self::period_for_fps(fps);
+        self.spin_window = Self::spin_for_period(self.target_period);
+        // Resync against the new period: keeping a stale deadline would
+        // either burst (new period shorter) or stall (longer).
+        self.next_deadline = Instant::now() + self.target_period;
     }
 
-    pub fn step_simulation<F>(&mut self, mut integrate_fixed: F) -> (f64, f64)
-    where
-        F: FnMut(f64),
-    {
-        let now = Instant::now();
-        let frame_time = (now.saturating_duration_since(self.last_instant))
+    /// Drop all pending catch-up work and re-anchor the deadline at
+    /// `now + period`. Used after stalls, pause/resume, and idle sleeps.
+    pub fn resync(&mut self, now: Instant) {
+        self.next_deadline = now + self.target_period;
+        self.last_instant = now;
+        self.accumulator = 0.0;
+        self.resync_count = self.resync_count.saturating_add(1);
+    }
+
+    /// Pure pacing decision for `now` (coarse sleep + spin tail, or
+    /// overrun). No sleeping, no state change — unit-testable policy.
+    #[must_use]
+    pub fn plan(&self, now: Instant) -> PacePlan {
+        if now >= self.next_deadline {
+            return PacePlan::Overrun {
+                late_by: now.saturating_duration_since(self.next_deadline),
+            };
+        }
+        let rem = self.next_deadline.saturating_duration_since(now);
+        let spin = self.spin_window.min(rem);
+        let coarse = rem - spin;
+        if coarse.is_zero() {
+            PacePlan::Spin { spin }
+        } else {
+            PacePlan::Sleep { coarse, spin }
+        }
+    }
+
+    /// Clamped frame dt since `last_instant`: advances the sim clock by at
+    /// most [`MAX_FRAME_TIME`], adds it to the accumulator/elapsed totals,
+    /// and returns the clamped value. A long stall therefore contributes
+    /// one bounded step, never seconds of catch-up simulation.
+    pub fn clamped_dt(&mut self, now: Instant) -> f64 {
+        let frame_time = now
+            .saturating_duration_since(self.last_instant)
             .as_secs_f64()
             .min(MAX_FRAME_TIME);
         self.last_instant = now;
         self.elapsed_secs += frame_time;
         self.accumulator += frame_time;
+        frame_time
+    }
 
-        while self.accumulator >= FIXED_SIM_DT {
+    /// Drain the fixed-step accumulator, running at most
+    /// [`MAX_FIXED_STEPS_PER_FRAME`] integrations. The cap covers a full
+    /// [`MAX_FRAME_TIME`] clamp, so in the normal `clamped_dt` flow no
+    /// steps are ever dropped. If the accumulator somehow exceeds the
+    /// cap, the excess whole steps are *clamped* out of `elapsed_secs`
+    /// too (counted in `dropped_steps`) — elapsed-scenery time and
+    /// stepped physics time stay in sync instead of desynchronising —
+    /// and the sub-step remainder is kept for interpolation.
+    /// Returns the number of fixed steps run.
+    pub fn drain_fixed<F>(&mut self, mut integrate_fixed: F) -> usize
+    where
+        F: FnMut(f64),
+    {
+        let mut steps = 0usize;
+        while self.accumulator >= FIXED_SIM_DT && steps < MAX_FIXED_STEPS_PER_FRAME {
             integrate_fixed(FIXED_SIM_DT);
             self.accumulator -= FIXED_SIM_DT;
+            steps += 1;
         }
+        if self.accumulator >= FIXED_SIM_DT {
+            let excess_steps = (self.accumulator / FIXED_SIM_DT).floor() as u64;
+            let excess_secs = excess_steps as f64 * FIXED_SIM_DT;
+            self.accumulator -= excess_secs;
+            self.elapsed_secs = (self.elapsed_secs - excess_secs).max(0.0);
+            self.dropped_steps = self.dropped_steps.saturating_add(excess_steps);
+        }
+        steps
+    }
+
+    pub fn step_simulation<F>(&mut self, integrate_fixed: F) -> (f64, f64)
+    where
+        F: FnMut(f64),
+    {
+        let now = Instant::now();
+        self.clamped_dt(now);
+        self.drain_fixed(integrate_fixed);
         let alpha = (self.accumulator / FIXED_SIM_DT).clamp(0.0, 1.0);
         (alpha, self.elapsed_secs)
     }
 
-    pub fn pace_frame(&mut self, shutdown: &ShutdownFlag) {
-        let now = Instant::now();
-        if now < self.next_deadline {
-            let rem = self.next_deadline - now;
-            if rem > SPIN_WINDOW {
-                shutdown.sleep_interruptible(rem - SPIN_WINDOW);
+    fn spin_until(&self, shutdown: &ShutdownFlag) {
+        while Instant::now() < self.next_deadline {
+            if shutdown.is_shutdown() {
+                return;
             }
-            while Instant::now() < self.next_deadline {
-                if shutdown.is_shutdown() {
-                    return;
-                }
-                std::hint::spin_loop();
-            }
+            std::hint::spin_loop();
         }
+    }
+
+    /// Advance the deadline by exactly one period after a completed wait.
+    /// If that landed in the past (shutdown-latency overshoot), resync to
+    /// `now + period` and discard missed beats instead of bursting.
+    fn advance_deadline(&mut self) {
         self.next_deadline += self.target_period;
         let post_wait = Instant::now();
         if self.next_deadline <= post_wait {
-            self.next_deadline = post_wait + self.target_period;
+            self.overrun_count = self.overrun_count.saturating_add(1);
+            self.resync(post_wait);
         }
+    }
+
+    /// Wait until the next frame deadline: coarse interruptible sleep,
+    /// spin tail, then advance by one period — or resync discarding the
+    /// missed beat(s) if already past the deadline.
+    pub fn pace_frame(&mut self, shutdown: &ShutdownFlag) {
+        match self.plan(Instant::now()) {
+            PacePlan::Sleep { coarse, .. } => {
+                shutdown.sleep_interruptible(coarse);
+                if shutdown.is_shutdown() {
+                    return;
+                }
+                self.spin_until(shutdown);
+                if shutdown.is_shutdown() {
+                    return;
+                }
+                self.advance_deadline();
+            }
+            PacePlan::Spin { .. } => {
+                self.spin_until(shutdown);
+                if shutdown.is_shutdown() {
+                    return;
+                }
+                self.advance_deadline();
+            }
+            PacePlan::Overrun { .. } => {
+                self.overrun_count = self.overrun_count.saturating_add(1);
+                self.resync(Instant::now());
+            }
+        }
+    }
+
+    /// spin_sleep-style alias for [`FramePacer::pace_frame`].
+    pub fn wait(&mut self, shutdown: &ShutdownFlag) {
+        self.pace_frame(shutdown);
     }
 }
 
@@ -401,11 +583,29 @@ impl SimState {
         data_dir: PathBuf,
         active_composed: Arc<std::sync::RwLock<String>>,
     ) -> Self {
+        // Wire SceneConfig::anisotropic_filtering (--aniso) into palette/texture
+        // sampling. Default 16 reproduces the historical hardcoded sampler.
+        crate::color::set_active_anisotropy(config.anisotropic_filtering);
+        // Resolve animation/animation_type into the single `effect` the
+        // engine consumes, so config-file animation fields take effect
+        // even on paths that bypass build_scene_config (IPC/--file scenes).
+        // C-1/Mandate A: only resolve when `effect` is unset/default —
+        // never let a stale `animation_type` mirror override an explicit
+        // effect chosen by the caller.
+        let resolved_config = {
+            let mut c = config.clone();
+            let eff = c.effect.trim().to_ascii_lowercase();
+            if eff.is_empty() || eff == "default" {
+                c.effect = effects::effective_effect_name(&c);
+            }
+            c
+        };
+        let config = &resolved_config;
         let cow_display = composed_text.unwrap_or(&config.text);
         let cow_text = if cow_display.is_empty() {
             effects::default_cow_text().to_string()
         } else {
-            cow_display.to_string()
+            crate::sanitize::terminal_text(cow_display)
         };
         if let Ok(mut lock) = active_composed.write() {
             *lock = cow_text.clone();
@@ -591,7 +791,13 @@ impl SimState {
             .map(crate::scenery::Season::parse)
             .unwrap_or(crate::scenery::Season::Auto)
             .resolve();
-        self.scenery_cache.get_or_render(
+        let aspect = crate::scenery::resolve_aspect_format(
+            self.config.aspect.as_deref(),
+            self.config.aspect_mode.as_deref(),
+            self.fb.width as u16,
+            self.fb.height as u16,
+        );
+        self.scenery_cache.get_or_render_with_aspect(
             &mut self.fb,
             mtn_style,
             road_style,
@@ -603,6 +809,7 @@ impl SimState {
             Some(self.cow_dna.base),
             Some(tod),
             Some(season),
+            Some(aspect),
         );
 
         // Render into back buffer on top of scenery with continuous subpixel interpolation.
@@ -698,7 +905,9 @@ impl SimState {
                 // Reload DNA for the new effect if it exists in animations.json,
                 // otherwise keep the current DNA but change the base animation.
                 let new_dna = crate::dna::resolve_cow_dna(&self.data_dir, &self.config.cow);
-                self.config.effect = name.clone();
+                // R-7: control-socket input crosses the same CWE-150
+                // boundary as Text/Think before reaching renderer sinks.
+                self.config.effect = crate::sanitize::terminal_text_single_line(name);
                 self.cow_dna = new_dna;
                 // Recreate effect with the composed cow scene (bubble + cow)
                 let thoughts_glyph = if self.config.think { " " } else { "\\" };
@@ -797,7 +1006,7 @@ impl SimState {
             }
             ControlMsg::Text(text) => {
                 // Recompose the scene with new text and recreate the effect.
-                self.config.text = text.clone();
+                self.config.text = crate::sanitize::terminal_text(text);
                 let thoughts_glyph = if self.config.think { " " } else { "\\" };
                 let cow_text = crate::cow::load_cow(
                     &self.config.cow,
@@ -827,7 +1036,7 @@ impl SimState {
             ControlMsg::Think(text) => {
                 // Switch bubble style to thought bubble (o) and recompose scene with new thought text.
                 self.config.think = true;
-                self.config.text = text.clone();
+                self.config.text = crate::sanitize::terminal_text(text);
                 let thoughts_glyph = " ";
                 let cow_text = crate::cow::load_cow(
                     &self.config.cow,
@@ -852,7 +1061,7 @@ impl SimState {
                 self.need_full_redraw = true;
             }
             ControlMsg::Eyes(eyes) => {
-                self.config.eyes = eyes.clone();
+                self.config.eyes = crate::sanitize::terminal_text_single_line(eyes);
                 let thoughts_glyph = if self.config.think { " " } else { "\\" };
                 let cow_text = crate::cow::load_cow(
                     &self.config.cow,
@@ -880,7 +1089,7 @@ impl SimState {
                 self.need_full_redraw = true;
             }
             ControlMsg::Tongue(tongue) => {
-                self.config.tongue = tongue.clone();
+                self.config.tongue = crate::sanitize::terminal_text_single_line(tongue);
                 let thoughts_glyph = if self.config.think { " " } else { "\\" };
                 let cow_text = crate::cow::load_cow(
                     &self.config.cow,
@@ -908,7 +1117,7 @@ impl SimState {
                 self.need_full_redraw = true;
             }
             ControlMsg::ColorMode(mode) => {
-                self.config.color_mode = mode.clone();
+                self.config.color_mode = crate::sanitize::terminal_text_single_line(mode);
                 if (mode == "natural"
                     || mode == "animal"
                     || mode == "default"
@@ -975,7 +1184,10 @@ fn sim_thread(
         } else {
             sim.config.fps as u32
         };
-    let mut governor = LiquidFrameGovernor::new(target_fps);
+    let mut governor = FramePacer::new(target_fps);
+    // Set while paused/idle-sleeping; the first live frame after such a
+    // wait resyncs the pacer so the gap is never replayed as a burst.
+    let mut was_waiting = false;
     let mut last_battery_check = Instant::now();
     let mut user_speed: f32 = 1.0;
     let mut battery_throttled = false;
@@ -1050,6 +1262,7 @@ fn sim_thread(
                 }
                 ControlMsg::Resume => {
                     paused = false;
+                    governor.resync(Instant::now());
                 }
                 ControlMsg::Speed(s) => {
                     user_speed = s;
@@ -1080,14 +1293,23 @@ fn sim_thread(
         }
 
         if paused {
+            was_waiting = true;
             shutdown.sleep_interruptible(governor.target_period());
             continue;
         }
 
         if sim.scheduler.tier() == crate::scheduler::SchedulerTier::Idle {
             // Idle cow: zero CPU utilization
+            was_waiting = true;
             shutdown.sleep_interruptible(Duration::from_millis(100));
             continue;
+        }
+
+        if was_waiting {
+            // First live frame after pause/idle: re-anchor deadline and
+            // clocks; step_simulation's clamp/drop is the second guard.
+            was_waiting = false;
+            governor.resync(Instant::now());
         }
 
         // Decoupled fixed-timestep simulation step
@@ -1109,6 +1331,62 @@ fn sim_thread(
 
 // ── RENDER thread ──────────────────────────────────────────────────
 
+/// Resolve the sub-cell rasterization mode from the scene config for the
+/// RENDER thread.
+///
+/// C-2: the scene framebuffer is built at terminal *cell* resolution
+/// (`FrameBuffer::new(cols, rows)` in `SimState::new`), while the
+/// sub-cell compositor's contract requires a pixel-resolution buffer
+/// (`SubCellCanvas`: `cell_height * 2` / `* 4` rows). Nothing on the
+/// scene path scales the framebuffer, so honoring halfblock/braille/
+/// hybrid here squashed the scene into the top-left (rows 0–11 of 24,
+/// braille 40×6) instead of filling the viewport. Until the scene is
+/// rendered at sub-cell pixel resolution, every non-ASCII mode falls
+/// back to the 1×1 ASCII baseline, which fills the viewport exactly —
+/// the pre-`render_mode` behavior. The fallback is announced on stderr
+/// (sanitized, single-line) so programmatic scenes that bypass
+/// `build_scene_config`'s quarantine (I-R5) are also covered.
+/// `None`/unknown resolves to the 1x1 ASCII baseline, byte-identical to
+/// the historical render path (golden renders unaffected).
+fn resolve_subcell_mode(config: &SceneConfig) -> crate::framebuffer::SubCellMode {
+    let requested =
+        crate::framebuffer::SubCellMode::parse(config.render_mode.as_deref().unwrap_or("ascii"));
+    if requested != crate::framebuffer::SubCellMode::Ascii1x1 {
+        eprintln!(
+            "\x1b[33m[WARN]\x1b[0m Sub-cell render mode '{}' requires a pixel-resolution framebuffer (not yet wired to the scene); falling back to 1x1 ASCII full-viewport rendering.",
+            crate::sanitize::terminal_text_single_line(
+                config.render_mode.as_deref().unwrap_or("")
+            )
+        );
+    }
+    crate::framebuffer::SubCellMode::Ascii1x1
+}
+
+/// Whether the single-writer DEC 2026 presenter should handle frames.
+///
+/// Phase 1 gate (all must hold, evaluated once at `RenderState`
+/// construction — never per frame):
+/// - the `synchronized-update` cargo feature is enabled (`cfg!`, keeping
+///   `engine/src` free of feature `#[cfg]` attributes per the CI grep);
+///   it is OFF in the default build, so the legacy write path below stays
+///   the byte-identical default until the presenter is verified;
+/// - not inside tmux (DEC markers must travel inside the DCS passthrough
+///   there; the presenter is ANSI-only in Phase 1);
+/// - the terminal is believed to honor DEC 2026 synchronized updates;
+/// - no graphics (sixel/kitty) backend is in play, which keeps the
+///   `PlatformRendererAdapter` legacy selection intact. R-5: this uses
+///   `graphics_renderer_available()` — the same protocol probe behind
+///   `create_graphics_renderer()` — not the `TERM_PROGRAM` heuristic
+///   (`detect_graphics_cap`), which disagreed with renderer selection
+///   in both directions (silently replacing a probed graphics renderer
+///   with plain ANSI, and excluding DEC-2026 terminals it misread).
+fn presenter_requested() -> bool {
+    cfg!(feature = "synchronized-update")
+        && !renderer::is_tmux()
+        && forgum_platform::terminal_supports_sync()
+        && !forgum_platform::graphics_renderer_available()
+}
+
 /// State owned exclusively by the RENDER thread.
 struct RenderState {
     front: Vec<Cell>,
@@ -1123,13 +1401,38 @@ struct RenderState {
     _total_rows: usize,
     split_scroll: bool,
     guard: Option<crate::split_scroll::SplitOverlayGuard>,
+    /// Single-writer DEC 2026 presenter; `Some` only when
+    /// `presenter_requested()` held at construction. `None` (the default
+    /// build) keeps the legacy multi-write path byte-identical.
+    presenter: Option<renderer::Dec2026Presenter>,
+    /// Reused prefix buffer for presenter frames (resize/full-redraw
+    /// clears, generated allocation-free into this Vec).
+    prefix_buf: Vec<u8>,
 }
 
 impl RenderState {
-    fn new(cols: usize, rows: usize, out: OutputHandle) -> Self {
+    fn new(
+        cols: usize,
+        rows: usize,
+        out: OutputHandle,
+        subcell: crate::framebuffer::SubCellMode,
+    ) -> Self {
+        let presenter = if presenter_requested() {
+            Some(renderer::Dec2026Presenter::with_subcell(subcell))
+        } else {
+            None
+        };
+        // In presenter mode the presenter owns frame emission, so the
+        // fallback renderer must be the plain ANSI encoder (the sync
+        // wrapper renderer would double the DEC markers).
+        let renderer: Box<dyn Renderer> = if presenter.is_some() {
+            Box::new(renderer::AnsiRenderer::with_subcell(subcell))
+        } else {
+            renderer::create_renderer_with_subcell(subcell)
+        };
         Self {
             front: vec![Cell::default(); cols * rows],
-            renderer: renderer::create_renderer(),
+            renderer,
             out,
             cols,
             rows,
@@ -1140,13 +1443,30 @@ impl RenderState {
             _total_rows: rows,
             split_scroll: false,
             guard: None,
+            presenter,
+            prefix_buf: Vec::with_capacity(4096),
         }
     }
 
-    fn new_banner(cols: usize, rows: usize, out: OutputHandle) -> Self {
+    fn new_banner(
+        cols: usize,
+        rows: usize,
+        out: OutputHandle,
+        subcell: crate::framebuffer::SubCellMode,
+    ) -> Self {
+        let presenter = if presenter_requested() {
+            Some(renderer::Dec2026Presenter::new_banner_with_subcell(subcell))
+        } else {
+            None
+        };
+        let renderer: Box<dyn Renderer> = if presenter.is_some() {
+            Box::new(renderer::AnsiRenderer::new_banner_with_subcell(subcell))
+        } else {
+            renderer::create_banner_renderer_with_subcell(subcell)
+        };
         Self {
             front: vec![Cell::default(); cols * rows],
-            renderer: renderer::create_banner_renderer(),
+            renderer,
             out,
             cols,
             rows,
@@ -1157,6 +1477,8 @@ impl RenderState {
             _total_rows: rows,
             split_scroll: false,
             guard: None,
+            presenter,
+            prefix_buf: Vec::with_capacity(4096),
         }
     }
 
@@ -1167,6 +1489,7 @@ impl RenderState {
         split_scroll: bool,
         parent_pid: Option<u32>,
         out: OutputHandle,
+        subcell: crate::framebuffer::SubCellMode,
     ) -> Self {
         let scroll_top = (overlay_rows + 2).min(total_rows);
         let guard = if split_scroll {
@@ -1179,9 +1502,21 @@ impl RenderState {
         } else {
             None
         };
+        let presenter = if presenter_requested() {
+            Some(renderer::Dec2026Presenter::new_overlay_with_subcell(
+                subcell,
+            ))
+        } else {
+            None
+        };
+        let renderer: Box<dyn Renderer> = if presenter.is_some() {
+            Box::new(renderer::AnsiRenderer::new_overlay_with_subcell(subcell))
+        } else {
+            renderer::create_overlay_renderer_with_subcell(subcell)
+        };
         Self {
             front: vec![Cell::default(); cols * overlay_rows],
-            renderer: renderer::create_overlay_renderer(),
+            renderer,
             out,
             cols,
             rows: overlay_rows,
@@ -1192,6 +1527,67 @@ impl RenderState {
             _total_rows: total_rows,
             split_scroll,
             guard,
+            presenter,
+            prefix_buf: Vec::with_capacity(4096),
+        }
+    }
+
+    /// Build the presenter frame prefix (split-scroll resize clears,
+    /// banner resize clears, full-redraw clear) into the reused
+    /// `prefix_buf`, byte-equivalent to the legacy direct writes in
+    /// `render_parts` but with no `format!` heap churn and no flushing:
+    /// the presenter emits prefix+damage in one write.
+    fn build_presenter_prefix(
+        &mut self,
+        dims_changed: bool,
+        cols: usize,
+        rows: usize,
+        full_redraw: bool,
+    ) {
+        let _ = cols;
+        self.prefix_buf.clear();
+
+        if dims_changed && self.is_overlay && self.split_scroll {
+            let total_rows = forgum_platform::terminal_size().1 as usize;
+            self._total_rows = total_rows;
+            if total_rows > rows + 2 {
+                let scroll_top = (rows + 2).min(total_rows);
+                self.prefix_buf.extend_from_slice(b"\x1b7\x1b[?6l\x1b[");
+                renderer::push_u32_decimal(&mut self.prefix_buf, scroll_top as u32);
+                self.prefix_buf.push(b';');
+                renderer::push_u32_decimal(&mut self.prefix_buf, total_rows as u32);
+                self.prefix_buf.extend_from_slice(b"r\x1b8");
+                if let Some(ref mut guard) = self.guard {
+                    guard.update_dimensions(scroll_top, total_rows, rows);
+                }
+            }
+            if self.overlay_rows > rows {
+                for y in (rows + 1)..=self.overlay_rows {
+                    self.prefix_buf.extend_from_slice(b"\x1b7\x1b[");
+                    renderer::push_u32_decimal(&mut self.prefix_buf, y as u32);
+                    self.prefix_buf.extend_from_slice(b";1H\x1b[2K\x1b8");
+                }
+            }
+            self.overlay_rows = rows;
+        }
+
+        if dims_changed && self.is_banner {
+            let max_r = self.banner_rows.max(rows);
+            for y in 0..max_r {
+                self.prefix_buf.extend_from_slice(b"\x1b8");
+                if y > 0 {
+                    self.prefix_buf.extend_from_slice(b"\x1b[");
+                    renderer::push_u32_decimal(&mut self.prefix_buf, y as u32);
+                    self.prefix_buf.push(b'B');
+                }
+                self.prefix_buf.extend_from_slice(b"\x1b[2K");
+            }
+            self.prefix_buf.extend_from_slice(b"\x1b8");
+            self.banner_rows = rows;
+        }
+
+        if (full_redraw || dims_changed) && !self.is_banner && !self.is_overlay {
+            self.prefix_buf.extend_from_slice(b"\x1b[2J\x1b[H");
         }
     }
 
@@ -1216,6 +1612,30 @@ impl RenderState {
             self.front.resize(expected, Cell::default());
             self.cols = cols;
             self.rows = rows;
+        }
+
+        // Presenter path (Phase 1, feature-gated): the whole frame —
+        // resize/full-redraw prefix, DEC 2026 markers, ANSI damage — is
+        // emitted as one contiguous write. The legacy blocks below are
+        // intentionally untouched so the default build stays identical.
+        if self.presenter.is_some() {
+            self.build_presenter_prefix(dims_changed, cols, rows, full_redraw);
+            let just_resumed = self.guard.as_mut().is_some_and(|g| g.take_just_resumed());
+            let full_damage: Vec<(usize, usize)>;
+            let active_damage = if just_resumed {
+                full_damage = (0..cols)
+                    .flat_map(|x| (0..rows).map(move |y| (x, y)))
+                    .collect();
+                &full_damage[..]
+            } else {
+                damage
+            };
+            let presenter = self.presenter.as_mut().expect("presenter checked Some");
+            presenter.present_frame(&mut self.out, &self.prefix_buf, cells, cols, active_damage)?;
+            if self.front.len() == cells.len() {
+                self.front.clone_from_slice(cells);
+            }
+            return Ok(());
         }
 
         if dims_changed && self.is_overlay && self.split_scroll {
@@ -1324,7 +1744,10 @@ fn render_thread(mut state: RenderState, handoff: Arc<LatestFrameHandoff>, shutd
                 let _ = handoff.recycle_tx.try_send(slot);
                 if let Err(e) = res {
                     crate::log_error!("engine", "RENDER thread error in render_slot: {}", e);
-                    eprintln!("forgum: render error: {e}");
+                    eprintln!(
+                        "forgum: render error: {}",
+                        crate::sanitize::terminal_text(&e.to_string())
+                    );
                     break;
                 }
             }
@@ -1408,7 +1831,7 @@ pub fn run_engine(
 
     // Tiny-terminal guard.
     if cols < 20 || rows < 5 {
-        let _ = out.write_all(initial_text.as_bytes());
+        let _ = out.write_all(crate::sanitize::terminal_text(&initial_text).as_bytes());
         let _ = out.write_all(b"\n");
         let _ = out.flush();
         return Ok(initial_text);
@@ -1433,7 +1856,7 @@ pub fn run_engine(
     );
 
     // Create RENDER state.
-    let render_state = RenderState::new(cols, rows, out);
+    let render_state = RenderState::new(cols, rows, out, resolve_subcell_mode(&config));
 
     // Forward external control commands to the internal channel.
     if let Some(external_rx) = cmd_rx {
@@ -1616,7 +2039,7 @@ pub fn run_engine_banner(
         } else {
             cow_display.to_string()
         };
-        let _ = out.write_all(cow_text.as_bytes());
+        let _ = out.write_all(crate::sanitize::terminal_text(&cow_text).as_bytes());
         let _ = out.write_all(b"\n");
         let _ = out.flush();
         return Ok(());
@@ -1637,7 +2060,7 @@ pub fn run_engine_banner(
         active_composed,
     );
 
-    let render_state = RenderState::new_banner(cols, rows, out);
+    let render_state = RenderState::new_banner(cols, rows, out, resolve_subcell_mode(&config));
 
     if let Some(external_rx) = cmd_rx {
         let tx = control_tx.clone();
@@ -1768,7 +2191,7 @@ pub fn run_engine_overlay(
         } else {
             cow_display.to_string()
         };
-        let _ = out.write_all(cow_text.as_bytes());
+        let _ = out.write_all(crate::sanitize::terminal_text(&cow_text).as_bytes());
         let _ = out.write_all(b"\n");
         let _ = out.flush();
         return Ok(());
@@ -1812,8 +2235,15 @@ pub fn run_engine_overlay(
         active_composed,
     );
 
-    let render_state =
-        RenderState::new_overlay(cols, rows, total_rows, can_split_scroll, parent_pid, out);
+    let render_state = RenderState::new_overlay(
+        cols,
+        rows,
+        total_rows,
+        can_split_scroll,
+        parent_pid,
+        out,
+        resolve_subcell_mode(&config),
+    );
 
     if let Some(external_rx) = cmd_rx {
         let tx = control_tx.clone();
@@ -1985,6 +2415,9 @@ mod tests {
 
     #[test]
     fn sim_tick_damage_bounded_to_changed_cells() {
+        // SimState::new sets the process-wide anisotropy (default 16 here);
+        // serialize with the aniso tests so it cannot overwrite their level.
+        let _guard = crate::color::ANISO_TEST_LOCK.lock().unwrap();
         let data_dir = std::env::temp_dir().join("forgum_test_damage");
         let _ = std::fs::create_dir_all(&data_dir);
         let config = SceneConfig::default();
@@ -2012,6 +2445,9 @@ mod tests {
 
     #[test]
     fn sim_tick_produces_valid_frame() {
+        // SimState::new sets the process-wide anisotropy (default 16 here);
+        // serialize with the aniso tests so it cannot overwrite their level.
+        let _guard = crate::color::ANISO_TEST_LOCK.lock().unwrap();
         let data_dir = std::env::temp_dir().join("forgum_test_frame");
         let _ = std::fs::create_dir_all(&data_dir);
         let config = SceneConfig::default();
@@ -2034,6 +2470,9 @@ mod tests {
 
     #[test]
     fn sim_hot_swap_eyes_tongue_color_updates_state() {
+        // SimState::new sets the process-wide anisotropy (default 16 here);
+        // serialize with the aniso tests so it cannot overwrite their level.
+        let _guard = crate::color::ANISO_TEST_LOCK.lock().unwrap();
         let data_dir = std::env::temp_dir().join("forgum_test_hot_swap");
         let _ = std::fs::create_dir_all(&data_dir);
         let config = SceneConfig::default();
@@ -2054,5 +2493,244 @@ mod tests {
         assert_eq!(sim.config.color_mode, "rainbow");
 
         let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn resolve_subcell_mode_routes_render_mode_config() {
+        use crate::framebuffer::SubCellMode;
+
+        // Default (no flag): 1x1 ASCII baseline — byte-identical to the
+        // historical render path, so golden renders stay green.
+        let cfg = SceneConfig::default();
+        assert_eq!(cfg.render_mode, None);
+        assert_eq!(resolve_subcell_mode(&cfg), SubCellMode::Ascii1x1);
+
+        let mut cfg = SceneConfig::default();
+        cfg.render_mode = Some("ascii".to_string());
+        assert_eq!(resolve_subcell_mode(&cfg), SubCellMode::Ascii1x1);
+
+        // C-2: the scene framebuffer is cell-resolution, so sub-cell
+        // modes must fall back to 1x1 ASCII (full viewport) instead of
+        // squashing into the top-left. This holds for halfblock (the
+        // cli quarantine target for braille/hybrid) and for braille/
+        // hybrid reaching here via programmatic scenes (I-R5).
+        let mut cfg = SceneConfig::default();
+        cfg.render_mode = Some("halfblock".to_string());
+        assert_eq!(resolve_subcell_mode(&cfg), SubCellMode::Ascii1x1);
+
+        let mut cfg = SceneConfig::default();
+        cfg.render_mode = Some("braille".to_string());
+        assert_eq!(resolve_subcell_mode(&cfg), SubCellMode::Ascii1x1);
+
+        let mut cfg = SceneConfig::default();
+        cfg.render_mode = Some("HYBRID".to_string());
+        assert_eq!(resolve_subcell_mode(&cfg), SubCellMode::Ascii1x1);
+    }
+
+    #[test]
+    fn sim_state_applies_anisotropic_filtering_from_config() {
+        let _guard = crate::color::ANISO_TEST_LOCK.lock().unwrap();
+        let data_dir = std::env::temp_dir().join("forgum_test_aniso");
+        let _ = std::fs::create_dir_all(&data_dir);
+
+        let mut config = SceneConfig::default();
+        config.anisotropic_filtering = 4;
+        let cow_dna = CowDna::default();
+        let active = Arc::new(std::sync::RwLock::new(String::new()));
+        let _sim = SimState::new(&config, 40, 12, cow_dna, 0, None, data_dir.clone(), active);
+        assert_eq!(
+            crate::color::active_anisotropy(),
+            4,
+            "--aniso must reach the palette sampler via SimState::new"
+        );
+
+        // Default config leaves the historical 16x behavior untouched.
+        let config = SceneConfig::default();
+        assert_eq!(config.anisotropic_filtering, 16);
+        let cow_dna = CowDna::default();
+        let active = Arc::new(std::sync::RwLock::new(String::new()));
+        let _sim = SimState::new(&config, 40, 12, cow_dna, 0, None, data_dir.clone(), active);
+        assert_eq!(crate::color::active_anisotropy(), 16);
+
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn frame_pacer_periods_exact_for_60_120_144_240() {
+        for fps in [60u32, 120, 144, 240] {
+            let expected = Duration::from_nanos(1_000_000_000 / u64::from(fps));
+            assert_eq!(
+                FramePacer::period_for_fps(fps),
+                expected,
+                "{fps} Hz period must be exact"
+            );
+            assert_eq!(FramePacer::new(fps).target_period(), expected);
+            assert_eq!(
+                FramePacer::new(fps).target_period_nanos(),
+                expected.as_nanos() as u64
+            );
+        }
+        // Legacy alias is the same type (no API break for existing callers).
+        let alias: LiquidFrameGovernor = FramePacer::new(144);
+        assert_eq!(alias.target_period(), FramePacer::period_for_fps(144));
+    }
+
+    #[test]
+    fn frame_pacer_plan_coarse_sleep_spin_and_overrun() {
+        let mut pacer = FramePacer::new(60);
+        let now = Instant::now();
+
+        pacer.next_deadline = now + Duration::from_millis(10);
+        assert_eq!(
+            pacer.plan(now),
+            PacePlan::Sleep {
+                coarse: Duration::from_micros(8500),
+                spin: Duration::from_micros(1500),
+            },
+            "10 ms to deadline = 8.5 ms coarse sleep + 1.5 ms spin tail"
+        );
+
+        pacer.next_deadline = now + Duration::from_millis(1);
+        assert_eq!(
+            pacer.plan(now),
+            PacePlan::Spin {
+                spin: Duration::from_millis(1)
+            },
+            "inside the spin window there is no coarse sleep"
+        );
+
+        assert_eq!(
+            pacer.plan(now + Duration::from_millis(5)),
+            PacePlan::Overrun {
+                late_by: Duration::from_millis(4)
+            },
+            "past deadline is an overrun, never a sleep"
+        );
+    }
+
+    #[test]
+    fn frame_pacer_clamped_dt_and_drain_drops_backlog_without_burst() {
+        let mut pacer = FramePacer::new(60);
+        let t0 = Instant::now();
+        pacer.last_instant = t0;
+
+        // A 10 s stall contributes at most MAX_FRAME_TIME of sim dt.
+        let dt = pacer.clamped_dt(t0 + Duration::from_secs(10));
+        assert_eq!(dt, MAX_FRAME_TIME, "dt must clamp to MAX_FRAME_TIME");
+        assert!((pacer.elapsed_secs - MAX_FRAME_TIME).abs() < 1e-9);
+
+        // Huge fixed-step backlog: at most MAX_FIXED_STEPS_PER_FRAME run;
+        // the excess whole steps are clamped out of elapsed_secs too
+        // (R-1), never dropped silently against the scenery clock.
+        pacer.accumulator = 100.0 * FIXED_SIM_DT;
+        let elapsed_before = pacer.elapsed_secs;
+        let mut integrated = 0usize;
+        let steps = pacer.drain_fixed(|d| {
+            integrated += 1;
+            assert!((d - FIXED_SIM_DT).abs() < 1e-12);
+        });
+        assert_eq!(steps, MAX_FIXED_STEPS_PER_FRAME);
+        assert_eq!(integrated, MAX_FIXED_STEPS_PER_FRAME);
+        assert_eq!(pacer.dropped_steps, 100 - MAX_FIXED_STEPS_PER_FRAME as u64);
+        assert!(
+            pacer.accumulator < FIXED_SIM_DT,
+            "only the sub-step remainder is kept, got {}",
+            pacer.accumulator
+        );
+        assert!(
+            pacer.elapsed_secs <= elapsed_before,
+            "elapsed must be clamped down by the dropped step time"
+        );
+    }
+
+    #[test]
+    fn frame_pacer_low_fps_steps_stay_in_sync_with_elapsed() {
+        // R-1 regression: at 9 FPS (battery throttle) a frame needs ~13
+        // fixed steps — more than the old cap of 8. All must run so
+        // physics/walk stay in sync with elapsed-time scenery.
+        let mut pacer = FramePacer::new(9);
+        let t0 = Instant::now();
+        pacer.last_instant = t0;
+        let dt = pacer.clamped_dt(t0 + Duration::from_millis(111));
+        let mut integrated = 0usize;
+        let steps = pacer.drain_fixed(|_| integrated += 1);
+        assert!(steps > 8, "low-FPS frame must run >8 steps, ran {steps}");
+        assert_eq!(steps, integrated);
+        assert_eq!(pacer.dropped_steps, 0);
+        // Sync invariant: elapsed == stepped time + sub-step remainder.
+        let accounted = steps as f64 * FIXED_SIM_DT + pacer.accumulator;
+        assert!(
+            (pacer.elapsed_secs - accounted).abs() < 1e-9,
+            "elapsed {} vs stepped+remainder {}",
+            pacer.elapsed_secs,
+            accounted
+        );
+        assert!((dt - pacer.accumulator - steps as f64 * FIXED_SIM_DT).abs() < 1e-9);
+    }
+
+    #[test]
+    fn frame_pacer_overrun_resyncs_immediately_without_catchup() {
+        let mut pacer = FramePacer::new(60);
+        pacer.next_deadline = Instant::now()
+            .checked_sub(Duration::from_millis(50))
+            .expect("instant arithmetic");
+        let started = Instant::now();
+        pacer.pace_frame(&ShutdownFlag::new());
+        let took = started.elapsed();
+        assert!(
+            took < Duration::from_millis(20),
+            "overrun must not sleep or replay missed beats (took {took:?})"
+        );
+        assert_eq!(pacer.overrun_count, 1);
+        assert!(
+            pacer.next_deadline > Instant::now(),
+            "deadline resynced one period into the future"
+        );
+    }
+
+    #[test]
+    fn frame_pacer_waits_about_one_period_at_240hz() {
+        let mut pacer = FramePacer::new(240);
+        let started = Instant::now();
+        pacer.pace_frame(&ShutdownFlag::new());
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_millis(2),
+            "240 Hz pacer must wait ~4.17 ms, took {took:?}"
+        );
+        assert!(
+            took < Duration::from_millis(100),
+            "240 Hz pacer must not oversleep, took {took:?}"
+        );
+        assert_eq!(pacer.overrun_count, 0);
+    }
+
+    #[test]
+    fn frame_pacer_returns_promptly_when_shutdown_set() {
+        let mut pacer = FramePacer::new(60);
+        let flag = ShutdownFlag::new();
+        flag.trigger();
+        let started = Instant::now();
+        pacer.pace_frame(&flag);
+        assert!(
+            started.elapsed() < Duration::from_millis(50),
+            "shutdown must interrupt coarse sleep/spin promptly"
+        );
+    }
+
+    #[test]
+    fn frame_pacer_set_fps_resyncs_deadline() {
+        let mut pacer = FramePacer::new(60);
+        pacer.set_fps(240);
+        assert_eq!(
+            pacer.target_period(),
+            Duration::from_nanos(1_000_000_000 / 240)
+        );
+        let now = Instant::now();
+        assert!(pacer.next_deadline > now, "deadline re-anchored in future");
+        assert!(
+            pacer.next_deadline <= now + pacer.target_period() + Duration::from_millis(5),
+            "deadline is now + new period (no stale 60 Hz deadline)"
+        );
     }
 }

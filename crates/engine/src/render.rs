@@ -82,7 +82,7 @@ pub fn render_loop_foreground(
         } else {
             format!("{}\n{}", effects::default_cow_text(), cow_display)
         };
-        println!("{cow_text}");
+        println!("{}", crate::sanitize::terminal_text(&cow_text));
         if config.duration > 0 {
             let start = std::time::Instant::now();
             let limit = std::time::Duration::from_secs(config.duration as u64);
@@ -122,7 +122,7 @@ pub fn render_loop_foreground(
         Ok(final_text) => {
             // Leave the latest active composed mascot (thought bubble + cow) in the terminal scrollback
             if !final_text.is_empty() {
-                println!("\n{final_text}\n");
+                println!("\n{}\n", crate::sanitize::terminal_text(&final_text));
             }
             Ok(())
         }
@@ -160,7 +160,7 @@ pub fn render_loop_background(
         } else {
             format!("{}\n{}", effects::default_cow_text(), cow_display)
         };
-        println!("{cow_text}");
+        println!("{}", crate::sanitize::terminal_text(&cow_text));
         return Ok(());
     }
 
@@ -169,10 +169,14 @@ pub fn render_loop_background(
     // If split mode is enabled, but the emulator lacks DECSTBM (e.g. legacy ConHost,
     // Linux Virtual Console, dumb terminals), automatically fall back to Mode 3
     // (Dynamic Shell Precmd Redraw / Banner) to prevent terminal display corruption.
+    // I-R3: canonicalize first (`seamless` -> `decstbm`, `bounded` included).
+    let canonical_split = config
+        .split_mode
+        .as_deref()
+        .and_then(crate::split_scroll::canonical_split_mode);
     let is_split_requested = config.split_scroll
         || config.shell_attach_mode == "split"
-        || config.split_mode.as_deref() == Some("seamless")
-        || config.split_mode.as_deref() == Some("decstbm");
+        || matches!(canonical_split, Some("decstbm") | Some("bounded"));
 
     if is_split_requested && !caps.emulator.supports_decstbm() {
         crate::log_warn!(
@@ -270,7 +274,7 @@ pub fn render_loop_banner(
         } else {
             format!("{}\n{}", effects::default_cow_text(), cow_display)
         };
-        println!("{cow_text}");
+        println!("{}", crate::sanitize::terminal_text(&cow_text));
         if config.duration > 0 {
             let start = std::time::Instant::now();
             let limit = std::time::Duration::from_secs(config.duration as u64);

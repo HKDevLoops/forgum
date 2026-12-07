@@ -92,6 +92,72 @@ pub fn generate_hook_with_args(shell: Shell, engine_path: &str, render_args: &[S
     }
 }
 
+/// Resolve the target shell for `forgum init`: explicit CLI argument wins,
+/// then the parsed `default_shell` config value, then host detection.
+/// (`default_shell = "auto"`/empty parses to `None` and falls through.)
+#[must_use]
+pub fn resolve_init_shell(explicit: Option<Shell>, cfg_default: &str, detected: Shell) -> Shell {
+    explicit
+        .or_else(|| Shell::parse(cfg_default.trim()))
+        .unwrap_or(detected)
+}
+
+/// Generate a hook honoring the effective `auto_render_on_prompt` config.
+///
+/// Shells whose precmd already greps the live config at prompt time
+/// (bash/zsh/fish/pwsh/powershell) keep that runtime behavior when the
+/// setting is `true`. When it is `false` at generation time, the prompt
+/// gate is baked off in the generated script (re-run `forgum init` after
+/// toggling the setting back on). Shells without a prompt-render precmd
+/// (elvish/nushell/xonsh/tcsh/ksh/ion/oil/yash/cmd) never auto-render on
+/// prompt, so the setting is vacuously honored there.
+pub fn generate_hook_with_args_and_auto_render(
+    shell: Shell,
+    engine_path: &str,
+    render_args: &[String],
+    auto_render_on_prompt: bool,
+) -> String {
+    let hook = generate_hook_with_args(shell, engine_path, render_args);
+    if auto_render_on_prompt {
+        return hook;
+    }
+    match shell {
+        Shell::Bash | Shell::Zsh => bake_gate(
+            &hook,
+            "if [ \"$auto\" != \"false\" ]; then",
+            "if [ \"false\" != \"false\" ]; then",
+            shell,
+        ),
+        Shell::Fish => bake_gate(
+            &hook,
+            "if test \"$auto\" != \"false\"",
+            "if test \"false\" != \"false\"",
+            shell,
+        ),
+        Shell::Pwsh | Shell::PowerShell => bake_gate(
+            &hook,
+            "if ($auto -ne 'false') {",
+            "if ('false' -ne 'false') {",
+            shell,
+        ),
+        _ => hook,
+    }
+}
+
+/// I-P1: bake the `false` auto-render gate into a generated hook,
+/// warning loudly if the template drifted and the pattern is absent
+/// (previously `str::replace` silently no-oped, leaving a `false` hook
+/// that still auto-rendered).
+fn bake_gate(hook: &str, pattern: &str, replacement: &str, shell: Shell) -> String {
+    if !hook.contains(pattern) {
+        eprintln!(
+            "forgum: warning: auto-render gate pattern not found in {shell} hook template; hook returned unchanged"
+        );
+        return hook.to_string();
+    }
+    hook.replace(pattern, replacement)
+}
+
 /// Generate a tmux config block for `forgum tmux install`.
 ///
 /// `engine_path` is the absolute path to `forgum`, baked in at init time.
@@ -186,6 +252,18 @@ else
 fi
 __FORGUM_RUNTIME="${{XDG_RUNTIME_DIR:-/tmp/forgum-$UID}}/forgum"
 mkdir -p "$__FORGUM_RUNTIME" 2>/dev/null
+# Startup safety: skip auto-render in non-interactive / non-TTY / CI shells,
+# and when NO_COLOR or reduced motion is requested. Only the startup banner
+# and prompt auto-render are gated; function definitions stay available.
+__FORGUM_SKIP=0
+case "$-" in
+  *i*) ;;
+  *) __FORGUM_SKIP=1 ;;
+esac
+if [ -t 0 ] && [ -t 1 ]; then :; else __FORGUM_SKIP=1; fi
+if [ -n "${{CI:-}}" ]; then __FORGUM_SKIP=1; fi
+if [ -n "${{NO_COLOR:-}}" ]; then __FORGUM_SKIP=1; fi
+if [ -n "${{FORGUM_REDUCED_MOTION:-}}" ]; then __FORGUM_SKIP=1; fi
 
 forgum() {{
   case "$1" in
@@ -282,6 +360,7 @@ __forgum_precmd() {{
   if [ -f "$__FORGUM_CONFIG" ]; then
     local auto; auto=$(grep -E -i -o '"?auto_render_on_prompt"?\s*[:=]\s*[^,}}]*' "$__FORGUM_CONFIG" 2>/dev/null | awk -F'[:=]' '{{print $2}}' | tr -d ' "')
     local mode; mode=$(grep -E -i -o '"?shell_attach_mode"?\s*[:=]\s*[^,}}]*' "$__FORGUM_CONFIG" 2>/dev/null | awk -F'[:=]' '{{print $2}}' | tr -d ' "' | tr -d "'")
+    if [ "$__FORGUM_SKIP" = "1" ]; then auto=false; fi
     if [ "$auto" != "false" ]; then
       case "$mode" in
         prompt|reactive)
@@ -305,7 +384,9 @@ if [ -n "${{PROMPT_COMMAND+x}}" ]; then
 else
   PROMPT_COMMAND="__forgum_precmd"
 fi
-if [ -f "$__FORGUM_CONFIG" ]; then
+if [ "$__FORGUM_SKIP" = "1" ]; then
+  :
+elif [ -f "$__FORGUM_CONFIG" ]; then
   __forgum_init_mode=$(grep -E -i -o '"?shell_attach_mode"?\s*[:=]\s*[^,}}]*' "$__FORGUM_CONFIG" 2>/dev/null | awk -F'[:=]' '{{print $2}}' | tr -d ' "' | tr -d "'")
   if [ "$__forgum_init_mode" = "startup" ] || [ "$__forgum_init_mode" = "clear" ] || [ "$__forgum_init_mode" = "banner" ]; then
     "$__FORGUM_ENGINE" render --banner --config "$__FORGUM_CONFIG" 2>/dev/null
@@ -348,6 +429,18 @@ else
 fi
 __FORGUM_RUNTIME="${{XDG_RUNTIME_DIR:-/tmp/forgum-$UID}}/forgum"
 mkdir -p "$__FORGUM_RUNTIME" 2>/dev/null
+# Startup safety: skip auto-render in non-interactive / non-TTY / CI shells,
+# and when NO_COLOR or reduced motion is requested. Only the startup banner
+# and prompt auto-render are gated; function definitions stay available.
+__FORGUM_SKIP=0
+case "$-" in
+  *i*) ;;
+  *) __FORGUM_SKIP=1 ;;
+esac
+if [ -t 0 ] && [ -t 1 ]; then :; else __FORGUM_SKIP=1; fi
+if [ -n "${{CI:-}}" ]; then __FORGUM_SKIP=1; fi
+if [ -n "${{NO_COLOR:-}}" ]; then __FORGUM_SKIP=1; fi
+if [ -n "${{FORGUM_REDUCED_MOTION:-}}" ]; then __FORGUM_SKIP=1; fi
 
 forgum() {{
   case "$1" in
@@ -420,6 +513,7 @@ __forgum_precmd() {{
   if [ -f "$__FORGUM_CONFIG" ]; then
     local auto; auto=$(grep -E -i -o '"?auto_render_on_prompt"?\s*[:=]\s*[^,}}]*' "$__FORGUM_CONFIG" 2>/dev/null | awk -F'[:=]' '{{print $2}}' | tr -d ' "')
     local mode; mode=$(grep -E -i -o '"?shell_attach_mode"?\s*[:=]\s*[^,}}]*' "$__FORGUM_CONFIG" 2>/dev/null | awk -F'[:=]' '{{print $2}}' | tr -d ' "' | tr -d "'")
+    if [ "$__FORGUM_SKIP" = "1" ]; then auto=false; fi
     if [ "$auto" != "false" ]; then
       case "$mode" in
         prompt|reactive)
@@ -460,7 +554,9 @@ add-zsh-hook preexec __forgum_preexec 2>/dev/null || {{
   typeset -a preexec_functions 2>/dev/null
   preexec_functions+=(__forgum_preexec)
 }}
-if [ -f "$__FORGUM_CONFIG" ]; then
+if [ "$__FORGUM_SKIP" = "1" ]; then
+  :
+elif [ -f "$__FORGUM_CONFIG" ]; then
   __forgum_init_mode=$(grep -E -i -o '"?shell_attach_mode"?\s*[:=]\s*[^,}}]*' "$__FORGUM_CONFIG" 2>/dev/null | awk -F'[:=]' '{{print $2}}' | tr -d ' "' | tr -d "'")
   if [ "$__forgum_init_mode" = "startup" ] || [ "$__forgum_init_mode" = "clear" ] || [ "$__forgum_init_mode" = "banner" ]; then
     "$__FORGUM_ENGINE" render --banner --config "$__FORGUM_CONFIG" 2>/dev/null
@@ -503,6 +599,15 @@ else
 end
 set -g __forgum_runtime (set -q XDG_RUNTIME_DIR; and echo "$XDG_RUNTIME_DIR/forgum"; or echo "/tmp/forgum-"(id -u)"/forgum")
 mkdir -p $__forgum_runtime 2>/dev/null
+# Startup safety: skip auto-render in non-interactive / non-TTY / CI shells,
+# and when NO_COLOR or reduced motion is requested.
+set -g __forgum_skip 0
+if not status is-interactive; set -g __forgum_skip 1; end
+if not test -t 0; set -g __forgum_skip 1; end
+if not test -t 1; set -g __forgum_skip 1; end
+if set -q CI; set -g __forgum_skip 1; end
+if set -q NO_COLOR; set -g __forgum_skip 1; end
+if set -q FORGUM_REDUCED_MOTION; set -g __forgum_skip 1; end
 
 function forgum
     switch "$argv[1]"
@@ -588,7 +693,7 @@ function __forgum_sweep --on-event fish_prompt
             rm -f $state
         end
     end
-    if test -f "$__forgum_config"
+    if test "$__forgum_skip" != "1"; and test -f "$__forgum_config"
         set -l auto (grep -E -i -o '"?auto_render_on_prompt"?\s*[:=]\s*[^,}}]*' "$__forgum_config" 2>/dev/null | awk -F'[:=]' '{{print $2}}' | tr -d ' "')
         set -l mode (grep -E -i -o '"?shell_attach_mode"?\s*[:=]\s*[^,}}]*' "$__forgum_config" 2>/dev/null | awk -F'[:=]' '{{print $2}}' | tr -d ' "' | tr -d "'")
         if test "$auto" != "false"
@@ -607,7 +712,9 @@ function __forgum_sweep --on-event fish_prompt
         end
     end
 end
-if test -f "$__forgum_config"
+if test "$__forgum_skip" = "1"
+    # startup-safety: skip banner in non-interactive / non-TTY / CI / NO_COLOR shells
+else if test -f "$__forgum_config"
     set -l __forgum_init_mode (grep -E -i -o '"?shell_attach_mode"?\s*[:=]\s*[^,}}]*' "$__forgum_config" 2>/dev/null | awk -F'[:=]' '{{print $2}}' | tr -d ' "' | tr -d "'")
     if test "$__forgum_init_mode" = "startup" -o "$__forgum_init_mode" = "clear" -o "$__forgum_init_mode" = "banner"
         $__forgum_engine render --banner --config $__forgum_config 2>/dev/null
@@ -632,7 +739,6 @@ $__ForgumConfig = if ($env:FORGUM_CONFIG) {{
     $__candidateDirs = @()
     if ($env:USERPROFILE) {{ $__candidateDirs += (Join-Path $env:USERPROFILE '.config\forgum') }}
     if ($env:HOME) {{ $__candidateDirs += (Join-Path $env:HOME '.config\forgum') }}
-    if ($env:APPDATA) {{ $__candidateDirs += (Join-Path $env:APPDATA '.config\forgum') }}
     $__foundCfg = $null
     foreach ($d in $__candidateDirs) {{
         if (Test-Path $d) {{
@@ -654,6 +760,15 @@ $__ForgumConfig = if ($env:FORGUM_CONFIG) {{
         'C:\.config\forgum\config.json'
     }}
 }}
+
+# Startup safety: skip auto-render in non-interactive / non-TTY / CI shells,
+# and when NO_COLOR or reduced motion is requested.
+$__ForgumSkip = $false
+if (-not [Environment]::UserInteractive) {{ $__ForgumSkip = $true }}
+if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {{ $__ForgumSkip = $true }}
+if ($env:CI) {{ $__ForgumSkip = $true }}
+if ($null -ne $env:NO_COLOR) {{ $__ForgumSkip = $true }}
+if ($env:FORGUM_REDUCED_MOTION) {{ $__ForgumSkip = $true }}
 
 function forgum {{
     param([Parameter(ValueFromRemainingArguments)][string[]]$Args)
@@ -770,6 +885,7 @@ function global:prompt {{
                 $modeMatch = [regex]::Match($rawCfg, '(?i)"?shell_attach_mode"?\s*[:=]\s*["'']?([^"''\r\n,}}]+)')
                 $auto = if ($autoMatch.Success) {{ $autoMatch.Groups[1].Value.Trim().Trim('"').Trim("'") }} else {{ 'true' }}
                 $mode = if ($modeMatch.Success) {{ $modeMatch.Groups[1].Value.Trim().Trim('"').Trim("'") }} else {{ 'startup' }}
+                if ($__ForgumSkip) {{ $auto = 'false' }}
                 if ($auto -ne 'false') {{
                     switch ($mode) {{
                         {{ $_ -in @('prompt', 'reactive') }} {{
@@ -791,7 +907,7 @@ function global:prompt {{
 
     & $global:__ForgumPromptBackup
 }}
-if (Test-Path $__ForgumConfig) {{
+if ((-not $__ForgumSkip) -and (Test-Path $__ForgumConfig)) {{
     try {{
         $rawCfg = Get-Content $__ForgumConfig -Raw -EA SilentlyContinue
         if ($rawCfg) {{
@@ -802,7 +918,7 @@ if (Test-Path $__ForgumConfig) {{
             }}
         }}
     }} catch {{ }}
-}} else {{
+}} elseif (-not $__ForgumSkip) {{
     & $__ForgumEngine render --banner --duration 0 2>$null
 }}
 # <<< forgum <<<
@@ -830,7 +946,7 @@ doskey forgum="%_FORGUM_ENGINE%" $*
 doskey forgum-init="%_FORGUM_ENGINE%" init $*
 doskey cls=cls ^& "%_FORGUM_ENGINE%" render --banner
 prompt $_FORGUM_OLD_PROMPT$G & "%_FORGUM_ENGINE%" sweep
-"%_FORGUM_ENGINE%" render --banner 2>nul
+if not defined CI if not defined NO_COLOR if not defined FORGUM_REDUCED_MOTION "%_FORGUM_ENGINE%" render --banner 2>nul
 rem <<< forgum <<<
 "#
     )
@@ -848,7 +964,6 @@ $__ForgumConfig = if ($env:FORGUM_CONFIG) {{
     $__candidateDirs = @()
     if ($env:USERPROFILE) {{ $__candidateDirs += (Join-Path $env:USERPROFILE '.config\forgum') }}
     if ($env:HOME) {{ $__candidateDirs += (Join-Path $env:HOME '.config\forgum') }}
-    if ($env:APPDATA) {{ $__candidateDirs += (Join-Path $env:APPDATA '.config\forgum') }}
     $__foundCfg = $null
     foreach ($d in $__candidateDirs) {{
         if (Test-Path $d) {{
@@ -870,6 +985,15 @@ $__ForgumConfig = if ($env:FORGUM_CONFIG) {{
         'C:\.config\forgum\config.json'
     }}
 }}
+
+# Startup safety: skip auto-render in non-interactive / non-TTY / CI shells,
+# and when NO_COLOR or reduced motion is requested.
+$__ForgumSkip = $false
+if (-not [Environment]::UserInteractive) {{ $__ForgumSkip = $true }}
+if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {{ $__ForgumSkip = $true }}
+if ($env:CI) {{ $__ForgumSkip = $true }}
+if ($null -ne $env:NO_COLOR) {{ $__ForgumSkip = $true }}
+if ($env:FORGUM_REDUCED_MOTION) {{ $__ForgumSkip = $true }}
 
 function forgum {{
     param([Parameter(ValueFromRemainingArguments)][string[]]$Args)
@@ -986,6 +1110,7 @@ function global:prompt {{
                 $modeMatch = [regex]::Match($rawCfg, '(?i)"?shell_attach_mode"?\s*[:=]\s*["'']?([^"''\r\n,}}]+)')
                 $auto = if ($autoMatch.Success) {{ $autoMatch.Groups[1].Value.Trim().Trim('"').Trim("'") }} else {{ 'true' }}
                 $mode = if ($modeMatch.Success) {{ $modeMatch.Groups[1].Value.Trim().Trim('"').Trim("'") }} else {{ 'startup' }}
+                if ($__ForgumSkip) {{ $auto = 'false' }}
                 if ($auto -ne 'false') {{
                     switch ($mode) {{
                         {{ $_ -in @('prompt', 'reactive') }} {{
@@ -1007,7 +1132,7 @@ function global:prompt {{
 
     & $global:__ForgumPromptBackup
 }}
-if (Test-Path $__ForgumConfig) {{
+if ((-not $__ForgumSkip) -and (Test-Path $__ForgumConfig)) {{
     try {{
         $rawCfg = Get-Content $__ForgumConfig -Raw -EA SilentlyContinue
         if ($rawCfg) {{
@@ -1018,7 +1143,7 @@ if (Test-Path $__ForgumConfig) {{
             }}
         }}
     }} catch {{ }}
-}} else {{
+}} elseif (-not $__ForgumSkip) {{
     & $__ForgumEngine render --banner --duration 0 2>$null
 }}
 # <<< forgum <<<
@@ -1273,6 +1398,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn resolve_init_shell_precedence() {
+        // Explicit CLI shell wins over config and detection.
+        assert_eq!(
+            resolve_init_shell(Some(Shell::Fish), "zsh", Shell::Bash),
+            Shell::Fish
+        );
+        // Config default_shell wins over host detection.
+        assert_eq!(resolve_init_shell(None, "pwsh", Shell::Bash), Shell::Pwsh);
+        assert_eq!(
+            resolve_init_shell(None, " nu ", Shell::Bash),
+            Shell::Nushell
+        );
+        // "auto"/empty/unknown fall through to detection.
+        assert_eq!(resolve_init_shell(None, "auto", Shell::Zsh), Shell::Zsh);
+        assert_eq!(resolve_init_shell(None, "", Shell::Zsh), Shell::Zsh);
+        assert_eq!(
+            resolve_init_shell(None, "bogus-shell", Shell::Zsh),
+            Shell::Zsh
+        );
+    }
+
+    #[test]
+    fn auto_render_bakes_prompt_gate_at_generation() {
+        let on = generate_hook_with_args_and_auto_render(Shell::Bash, "forgum", &[], true);
+        assert!(on.contains("if [ \"$auto\" != \"false\" ]; then"));
+
+        let off = generate_hook_with_args_and_auto_render(Shell::Bash, "forgum", &[], false);
+        assert!(off.contains("if [ \"false\" != \"false\" ]; then"));
+
+        let fish_off = generate_hook_with_args_and_auto_render(Shell::Fish, "forgum", &[], false);
+        assert!(fish_off.contains("if test \"false\" != \"false\""));
+
+        let pwsh_off = generate_hook_with_args_and_auto_render(Shell::Pwsh, "forgum", &[], false);
+        assert!(pwsh_off.contains("if ('false' -ne 'false') {"));
+    }
+
+    #[test]
     fn shell_parse_valid() {
         assert_eq!(Shell::parse("bash"), Some(Shell::Bash));
         assert_eq!(Shell::parse("zsh"), Some(Shell::Zsh));
@@ -1329,6 +1491,23 @@ mod tests {
     }
 
     #[test]
+    fn pwsh_hook_config_root_probe_excludes_appdata() {
+        let hook = generate_hook(Shell::Pwsh, "C:\\forgum-engine.exe");
+        assert!(
+            !hook.contains("$env:APPDATA"),
+            "pwsh hook must not probe $env:APPDATA as a config root:\n{hook}"
+        );
+        assert!(
+            hook.contains("$env:USERPROFILE"),
+            "pwsh hook must still probe $env:USERPROFILE as a config root"
+        );
+        assert!(
+            hook.contains("$env:HOME"),
+            "pwsh hook must still probe $env:HOME as a config root"
+        );
+    }
+
+    #[test]
     fn cmd_hook_has_required_parts() {
         let engine = "C:\\forgum-engine.exe";
         let hook = generate_cmd_hook(engine);
@@ -1346,6 +1525,23 @@ mod tests {
         assert!(hook.contains("function forgum"));
         assert!(hook.contains("__ForgumPromptBackup"));
         assert!(hook.contains("function global:prompt"));
+    }
+
+    #[test]
+    fn powershell_hook_config_root_probe_excludes_appdata() {
+        let hook = generate_hook(Shell::PowerShell, "C:\\forgum-engine.exe");
+        assert!(
+            !hook.contains("$env:APPDATA"),
+            "powershell hook must not probe $env:APPDATA as a config root:\n{hook}"
+        );
+        assert!(
+            hook.contains("$env:USERPROFILE"),
+            "powershell hook must still probe $env:USERPROFILE as a config root"
+        );
+        assert!(
+            hook.contains("$env:HOME"),
+            "powershell hook must still probe $env:HOME as a config root"
+        );
     }
 
     #[test]
@@ -1485,6 +1681,107 @@ mod tests {
             assert!(
                 hook.trim_end().ends_with(end),
                 "shell {shell} end marker failed with tricky path"
+            );
+        }
+    }
+
+    #[test]
+    fn startup_safety_guards_present_in_eager_shells() {
+        // bash/zsh: interactive (`$-` contains i), TTY on stdin+stdout,
+        // and CI / NO_COLOR / reduced-motion all gate auto-render.
+        for shell in [Shell::Bash, Shell::Zsh] {
+            let hook = generate_hook(shell, "/usr/bin/forgum");
+            assert!(hook.contains("*i*)"), "{shell} missing interactive guard");
+            assert!(hook.contains("[ -t 0 ]"), "{shell} missing stdin TTY guard");
+            assert!(
+                hook.contains("[ -t 1 ]"),
+                "{shell} missing stdout TTY guard"
+            );
+            assert!(hook.contains("${CI:-}"), "{shell} missing CI guard");
+            assert!(
+                hook.contains("${NO_COLOR:-}"),
+                "{shell} missing NO_COLOR guard"
+            );
+            assert!(
+                hook.contains("FORGUM_REDUCED_MOTION"),
+                "{shell} missing reduced-motion guard"
+            );
+            assert!(hook.contains("__FORGUM_SKIP"), "{shell} missing skip flag");
+        }
+        // fish
+        let hook = generate_hook(Shell::Fish, "/usr/bin/forgum");
+        assert!(
+            hook.contains("status is-interactive"),
+            "fish missing interactive guard"
+        );
+        assert!(hook.contains("test -t 0"), "fish missing stdin TTY guard");
+        assert!(hook.contains("test -t 1"), "fish missing stdout TTY guard");
+        assert!(hook.contains("set -q CI"), "fish missing CI guard");
+        assert!(
+            hook.contains("set -q NO_COLOR"),
+            "fish missing NO_COLOR guard"
+        );
+        assert!(
+            hook.contains("FORGUM_REDUCED_MOTION"),
+            "fish missing reduced-motion guard"
+        );
+        assert!(hook.contains("__forgum_skip"), "fish missing skip flag");
+        // pwsh / powershell
+        for shell in [Shell::Pwsh, Shell::PowerShell] {
+            let hook = generate_hook(shell, "C:\\forgum.exe");
+            assert!(
+                hook.contains("[Environment]::UserInteractive"),
+                "{shell} missing interactive guard"
+            );
+            assert!(
+                hook.contains("[Console]::IsOutputRedirected"),
+                "{shell} missing TTY guard"
+            );
+            assert!(hook.contains("$env:CI"), "{shell} missing CI guard");
+            assert!(
+                hook.contains("$env:NO_COLOR"),
+                "{shell} missing NO_COLOR guard"
+            );
+            assert!(
+                hook.contains("FORGUM_REDUCED_MOTION"),
+                "{shell} missing reduced-motion guard"
+            );
+            assert!(hook.contains("$__ForgumSkip"), "{shell} missing skip flag");
+        }
+        // cmd (no TTY test exists in batch; CI/NO_COLOR/reduced-motion env gates)
+        let hook = generate_hook(Shell::Cmd, "C:\\forgum.exe");
+        assert!(hook.contains("if not defined CI"), "cmd missing CI guard");
+        assert!(
+            hook.contains("if not defined NO_COLOR"),
+            "cmd missing NO_COLOR guard"
+        );
+        assert!(
+            hook.contains("if not defined FORGUM_REDUCED_MOTION"),
+            "cmd missing reduced-motion guard"
+        );
+    }
+
+    #[test]
+    fn passive_shell_hooks_have_no_startup_render() {
+        // Definition/on-demand-only shells must not render a banner at
+        // startup: they only define functions/aliases or register
+        // interactive prompt hooks, so there is no eager work and no
+        // stdin read at launch.
+        for shell in [
+            Shell::Elvish,
+            Shell::Nushell,
+            Shell::Xonsh,
+            Shell::Tcsh,
+            Shell::Ksh,
+            Shell::Ion,
+            Shell::Oil,
+            Shell::Yash,
+            Shell::Carapace,
+        ] {
+            let hook = generate_hook(shell, "/usr/bin/forgum");
+            assert!(
+                !hook.contains("--banner"),
+                "{shell} must not render eagerly at startup"
             );
         }
     }

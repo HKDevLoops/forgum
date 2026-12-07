@@ -386,7 +386,7 @@ pub struct Cli {
         global = true,
         value_name = "MODE",
         help = "Aspect ratio adaptation mode (preset, dynamic, auto)",
-        long_help = "Aspect ratio adaptation strategy: 'preset' (lock to fixed aspect math), 'dynamic' (recalculate peaks and amplitude live on window resize), 'auto' (dynamic on interactive TUI/split mode, preset on static banners)."
+        long_help = "Aspect ratio adaptation strategy: 'preset' (lock mountain aspect math to a fixed preset; trees/road still use live dimensions), 'dynamic' (recalculate peaks and amplitude live on window resize), 'auto' (dynamic on interactive TUI/split mode, preset on static banners)."
     )]
     pub aspect_mode: Option<String>,
 
@@ -1982,7 +1982,9 @@ pub fn build_scene_config(args: &Args) -> Result<SceneConfig, String> {
         match crate::config::read_config_file(path) {
             Ok(c) => c,
             Err(e) => {
-                eprintln!("[forgum] Warning: could not parse config file ({}): {e}. Falling back to default configuration.", path.display());
+                eprintln!("[forgum] Warning: could not parse config file ({}): {}. Falling back to default configuration.",
+                    crate::sanitize::terminal_text(&path.display().to_string()),
+                    crate::sanitize::terminal_text(&e.to_string()));
                 SceneConfig::default()
             }
         }
@@ -1999,8 +2001,9 @@ pub fn build_scene_config(args: &Args) -> Result<SceneConfig, String> {
             Ok(o) => o,
             Err(e) => {
                 eprintln!(
-                    "[forgum] Warning: could not parse scene overlay file ({}): {e}. Ignoring.",
-                    path.display()
+                    "[forgum] Warning: could not parse scene overlay file ({}): {}. Ignoring.",
+                    crate::sanitize::terminal_text(&path.display().to_string()),
+                    crate::sanitize::terminal_text(&e.to_string())
                 );
                 SceneConfig::default()
             }
@@ -2178,12 +2181,33 @@ pub fn build_scene_config(args: &Args) -> Result<SceneConfig, String> {
     }
     if let Some(sm) = &args.split_mode {
         cfg.split_mode = Some(sm.clone());
-        if sm == "decstbm" {
-            cfg.split_scroll = true;
+    }
+    // Normalize split_mode (CLI or config file) into the canonical vocabulary
+    // the dispatcher understands, then apply its direct effects: `disabled`
+    // overrides any --split-scroll/reserve flags, `decstbm`/`bounded` enable
+    // DECSTBM split-scroll. Unknown values warn and fall back to auto (None).
+    {
+        let raw_split_mode = cfg.split_mode.clone();
+        cfg.split_mode = crate::split_scroll::normalize_split_mode_value(raw_split_mode.as_deref());
+        if cfg.split_mode.is_none() {
+            if let Some(ref raw) = raw_split_mode {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("none") {
+                    eprintln!(
+                        "[forgum] Warning: unknown split_mode '{}'. Ignoring (auto split behavior).",
+                        crate::sanitize::terminal_text(raw)
+                    );
+                }
+            }
+        }
+        match cfg.split_mode.as_deref() {
+            Some("disabled") => cfg.split_scroll = false,
+            Some("decstbm") | Some("bounded") => cfg.split_scroll = true,
+            _ => {}
         }
     }
     if let Some(t) = &args.text {
-        cfg.text = t.clone();
+        cfg.text = crate::sanitize::terminal_text(t);
     }
     if let Some(eyes) = &args.eyes {
         cfg.eyes = eyes.clone();
@@ -2264,7 +2288,7 @@ pub fn build_scene_config(args: &Args) -> Result<SceneConfig, String> {
         {
             eprintln!(
                 "\x1b[33m[WARN]\x1b[0m Sub-cell blitter '{}' is experimental and quarantined. Defaulting to Half-Block baseline. Pass --experimental-blitter to opt in.",
-                rm
+                crate::sanitize::terminal_text(rm)
             );
             cfg.render_mode = Some("halfblock".to_string());
         } else {
@@ -2280,7 +2304,7 @@ pub fn build_scene_config(args: &Args) -> Result<SceneConfig, String> {
             ) {
                 eprintln!(
                     "\x1b[33m[WARN]\x1b[0m Sub-cell blitter '{}' configured in settings is quarantined. Defaulting to Half-Block baseline. Pass --experimental-blitter to opt in.",
-                    rm
+                    crate::sanitize::terminal_text(rm)
                 );
                 cfg.render_mode = Some("halfblock".to_string());
             }
@@ -2301,10 +2325,13 @@ pub fn build_scene_config(args: &Args) -> Result<SceneConfig, String> {
     let biome = forgum_platform::biome::get_mascot_biome(animal_name);
     if let Some((remapped, reason)) = biome.remap_incompatible_effect(&cfg.effect) {
         eprintln!(
-            "forgum: Mascot '{animal_name}' is {} (habitat: {}). Remapping incompatible locomotion '{}' -> '{remapped}' ({reason}) for physical consistency.",
-            biome.habitat(),
-            biome.habitat(),
-            cfg.effect
+            "forgum: Mascot '{}' is {} (habitat: {}). Remapping incompatible locomotion '{}' -> '{}' ({}) for physical consistency.",
+            crate::sanitize::terminal_text(animal_name),
+            crate::sanitize::terminal_text(biome.habitat()),
+            crate::sanitize::terminal_text(biome.habitat()),
+            crate::sanitize::terminal_text(&cfg.effect),
+            crate::sanitize::terminal_text(remapped),
+            crate::sanitize::terminal_text(reason)
         );
         cfg.effect = remapped.to_string();
     }
@@ -2319,6 +2346,19 @@ pub fn build_scene_config(args: &Args) -> Result<SceneConfig, String> {
         cfg.effect = "static".to_string();
         cfg.animation_type = None;
     }
+
+    // Resolve animation/animation_type (config file or CLI) into `effect`,
+    // the field the engine actually consumes. An explicit CLI --effect
+    // still wins over --animation-type/config animation_type.
+    if args.effect.is_none() {
+        cfg.effect = crate::effects::effective_effect_name(&cfg);
+    }
+
+    // CWE-150 final boundary: `--cow`, `--eyes`, `--tongue`, `--environment`,
+    // `--road`, `--mountain`, `--palette`, `--animation*` and friends were
+    // copied from argv above without passing through the sanitizer. Re-run the
+    // config sanitizer so every string a later sink can print is neutralized.
+    crate::config::sanitize_config_strings(&mut cfg);
 
     Ok(cfg)
 }
@@ -2479,24 +2519,30 @@ pub fn is_list_query(s: &str) -> bool {
 /// If a user passes an invalid value to a flag or subcommand, this function reports
 /// that it is invalid, suggests the closest match, and lists all acceptable values.
 pub fn validate_cli_values(cli: &Cli, command: &Option<Commands>) -> Result<(), CliError> {
-    // 1. --effect / --animation-type
-    let eff_opt = cli.effect.as_deref().or(cli.animation_type.as_deref());
-    if let Some(eff) = eff_opt {
-        if !is_list_query(eff) && eff != "random" {
-            let valid_choices =
-                crate::completions::choices_for_flag("--effect").unwrap_or_default();
-            let valid_names: Vec<&str> = valid_choices.iter().map(|(n, _)| *n).collect();
-            if !valid_names.iter().any(|v| v.eq_ignore_ascii_case(eff)) {
-                let closest = find_closest_match(eff, &valid_names);
-                return Err(CliError {
-                    exit_code: 64,
-                    message: crate::completions::format_invalid_value_error(
-                        "--effect",
-                        eff,
-                        closest,
-                        &valid_choices,
-                    ),
-                });
+    // 1. --effect / --animation-type — validate EACH flag independently
+    // (C-1: previously only the first present was checked, so an invalid
+    // --animation-type could hijack a valid --effect downstream).
+    for (flag, eff) in [
+        ("--effect", cli.effect.as_deref()),
+        ("--animation-type", cli.animation_type.as_deref()),
+    ] {
+        if let Some(eff) = eff {
+            if !is_list_query(eff) && eff != "random" {
+                let valid_choices =
+                    crate::completions::choices_for_flag("--effect").unwrap_or_default();
+                let valid_names: Vec<&str> = valid_choices.iter().map(|(n, _)| *n).collect();
+                if !valid_names.iter().any(|v| v.eq_ignore_ascii_case(eff)) {
+                    let closest = find_closest_match(eff, &valid_names);
+                    return Err(CliError {
+                        exit_code: 64,
+                        message: crate::completions::format_invalid_value_error(
+                            flag,
+                            eff,
+                            closest,
+                            &valid_choices,
+                        ),
+                    });
+                }
             }
         }
     }
@@ -2700,7 +2746,9 @@ pub fn validate_cli_values(cli: &Cli, command: &Option<Commands>) -> Result<(), 
         let valid_choices =
             crate::completions::choices_for_flag("--split-mode").unwrap_or_default();
         let valid_names: Vec<&str> = valid_choices.iter().map(|(n, _)| *n).collect();
-        if !valid_names.iter().any(|v| v.eq_ignore_ascii_case(sm)) {
+        if !valid_names.iter().any(|v| v.eq_ignore_ascii_case(sm))
+            && crate::split_scroll::canonical_split_mode(sm).is_none()
+        {
             let closest = find_closest_match(sm, &valid_names);
             return Err(CliError {
                 exit_code: 64,
@@ -2975,6 +3023,16 @@ mod tests {
             args.config = Some(PathBuf::from("/nonexistent/forgum-unit-test-config.json"));
         }
         (args, cmd)
+    }
+
+    #[test]
+    fn build_scene_config_neutralizes_osc52_in_text_arg() {
+        use crate::sanitize::test_helpers::{assert_no_terminal_injection, poisoned};
+        let raw = poisoned("hello");
+        let (a, _) = parse(&["forgum", "--text", &raw]);
+        let cfg = build_scene_config(&a).unwrap();
+        assert_no_terminal_injection(&cfg.text);
+        assert!(cfg.text.starts_with("hello"));
     }
 
     #[test]
@@ -3390,5 +3448,58 @@ mod tests {
         assert!(err_help_cat
             .message
             .contains("Procedural Scenery & Nature Mathematics"));
+    }
+
+    #[test]
+    fn test_render_mode_quarantine_and_passthrough() {
+        // braille without --experimental-blitter is quarantined to halfblock.
+        let (a, _) = parse(&["forgum", "--render-mode", "braille"]);
+        let cfg = build_scene_config(&a).unwrap();
+        assert_eq!(cfg.render_mode.as_deref(), Some("halfblock"));
+
+        let (a, _) = parse(&["forgum", "--render-mode", "hybrid"]);
+        let cfg = build_scene_config(&a).unwrap();
+        assert_eq!(cfg.render_mode.as_deref(), Some("halfblock"));
+
+        // With the opt-in gate, experimental modes survive to SceneConfig.
+        let (a, _) = parse(&[
+            "forgum",
+            "--render-mode",
+            "braille",
+            "--experimental-blitter",
+        ]);
+        let cfg = build_scene_config(&a).unwrap();
+        assert_eq!(cfg.render_mode.as_deref(), Some("braille"));
+
+        // Stable modes pass through with or without the gate.
+        let (a, _) = parse(&["forgum", "--render-mode", "halfblock"]);
+        let cfg = build_scene_config(&a).unwrap();
+        assert_eq!(cfg.render_mode.as_deref(), Some("halfblock"));
+
+        let (a, _) = parse(&["forgum", "--render-mode", "ascii"]);
+        let cfg = build_scene_config(&a).unwrap();
+        assert_eq!(cfg.render_mode.as_deref(), Some("ascii"));
+
+        // No flag: render_mode stays None -> engine renders the 1x1 baseline.
+        let (a, _) = parse(&["forgum"]);
+        let cfg = build_scene_config(&a).unwrap();
+        assert_eq!(cfg.render_mode, None);
+    }
+
+    #[test]
+    fn test_aniso_flag_lands_in_scene_config() {
+        let (a, _) = parse(&["forgum", "--aniso", "4"]);
+        let cfg = build_scene_config(&a).unwrap();
+        assert_eq!(cfg.anisotropic_filtering, 4);
+
+        // Clamped into 1..=16.
+        let (a, _) = parse(&["forgum", "--aniso", "200"]);
+        let cfg = build_scene_config(&a).unwrap();
+        assert_eq!(cfg.anisotropic_filtering, 16);
+
+        // Default unchanged (historical hardcoded 16x).
+        let (a, _) = parse(&["forgum"]);
+        let cfg = build_scene_config(&a).unwrap();
+        assert_eq!(cfg.anisotropic_filtering, 16);
     }
 }

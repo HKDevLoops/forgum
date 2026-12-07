@@ -3889,6 +3889,55 @@ pub fn random_effect_name() -> &'static str {
     ALL_EFFECTS.choose(&mut rng).copied().unwrap_or("breathe")
 }
 
+/// Resolve the effective effect name for a scene, honoring the
+/// `animation` / `animation_type` fields as real inputs (not just mirrors
+/// of `effect`):
+///
+/// - `animation = "static"` always wins -> `"static"` (motion disabled).
+/// - An explicit `effect` (anything non-empty and not `"default"`) wins
+///   over `animation_type` — `--effect walk --animation-type breathe`
+///   stays `"walk"` (Mandate A: never discard a chosen/DNA animation for
+///   a stale mirror field).
+/// - Otherwise a non-`natural` `animation_type` wins over the default
+///   `effect` (CLI `--animation-type` and config-file `animation_type`
+///   both land here when no explicit effect was chosen).
+/// - `animation = "dynamic"` rescues a `"static"`/`"none"` effect back to
+///   `"default"` (the mascot's DNA signature animation).
+/// - `"natural"`/`"animal_natural"` animation types fall through to
+///   `effect`, which downstream resolves against mascot DNA.
+#[must_use]
+pub fn effective_effect_name(config: &crate::protocol::SceneConfig) -> String {
+    let anim = config
+        .animation
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase());
+    if anim.as_deref() == Some("static") {
+        return "static".to_string();
+    }
+    let eff = config.effect.trim().to_ascii_lowercase();
+    if anim.as_deref() == Some("dynamic") && matches!(eff.as_str(), "static" | "none" | "") {
+        return "default".to_string();
+    }
+    // Explicit effect wins over animation_type (C-1).
+    if !eff.is_empty() && eff != "default" {
+        return eff;
+    }
+    if let Some(at) = config.animation_type.as_deref() {
+        let at = at.trim().to_ascii_lowercase();
+        if at == "static" {
+            return "static".to_string();
+        }
+        if !at.is_empty() && at != "natural" && at != "animal_natural" {
+            return at;
+        }
+    }
+    if eff.is_empty() {
+        "default".to_string()
+    } else {
+        eff
+    }
+}
+
 /// Create an effect for a scene configuration and DNA.
 /// - If `effect_name` is `"static"`, returns `StaticEffect`.
 /// - If `effect_name` is `"random"`, picks a random effect from all supported effects.
@@ -4013,7 +4062,7 @@ pub fn create_scene_effect(
             instance_id,
             color_mode.to_string(),
         )),
-        "walk" => Box::new(WalkEffect::new(
+        "walk" | "walking" | "walks" => Box::new(WalkEffect::new(
             cow_text.clone(),
             &dna,
             instance_id,
@@ -4264,6 +4313,40 @@ mod tests {
     use crate::dna::GlowDna;
 
     const COW: &str = "  ^__^  \n (oo)   \n(__)    ";
+
+    #[test]
+    fn effective_effect_name_resolves_animation_fields() {
+        // Config-file animation_type wins over the default effect.
+        let mut cfg = crate::protocol::SceneConfig::default();
+        cfg.animation_type = Some("breathe".into());
+        assert_eq!(effective_effect_name(&cfg), "breathe");
+
+        // animation = "static" overrides everything (motion disabled).
+        cfg.animation = Some("static".into());
+        assert_eq!(effective_effect_name(&cfg), "static");
+
+        // animation = "dynamic" rescues a static effect to the DNA default.
+        let mut cfg = crate::protocol::SceneConfig::default();
+        cfg.animation = Some("dynamic".into());
+        cfg.effect = "static".into();
+        assert_eq!(effective_effect_name(&cfg), "default");
+
+        let mut cfg = crate::protocol::SceneConfig::default();
+        cfg.effect = "walk".into();
+        assert_eq!(effective_effect_name(&cfg), "walk");
+
+        // "animal_natural" animation_type falls through to effect.
+        cfg.animation_type = Some("animal_natural".into());
+        cfg.effect = "fly".into();
+        assert_eq!(effective_effect_name(&cfg), "fly");
+
+        // C-1: an explicit effect wins over animation_type
+        // (`--effect walk --animation-type breathe` must stay "walk").
+        let mut cfg = crate::protocol::SceneConfig::default();
+        cfg.effect = "walk".into();
+        cfg.animation_type = Some("breathe".into());
+        assert_eq!(effective_effect_name(&cfg), "walk");
+    }
 
     /// Count non-space cells in the framebuffer.
     fn count_non_space(fb: &FrameBuffer) -> usize {
@@ -5382,7 +5465,7 @@ mod tests {
                         0,
                         "static".to_string(),
                     )) as Box<dyn Effect>,
-                    "walk" => Box::new(WalkEffect::new(
+                    "walk" | "walking" | "walks" => Box::new(WalkEffect::new(
                         COW.to_string(),
                         &dna,
                         0,

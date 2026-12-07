@@ -142,6 +142,8 @@ pub fn load_cow_with_landmarks(
 /// directory and the user's custom cows directory, and return its basename.
 /// Otherwise return `cow_name` unchanged.
 pub fn resolve_cow_name(cow_name: &str, data_dir: &Path) -> String {
+    let sanitized_name = crate::sanitize::terminal_text(cow_name);
+    let cow_name = sanitized_name.as_str();
     if !cow_name.trim().eq_ignore_ascii_case("random") {
         let clean = cow_name.trim().to_ascii_lowercase();
         let sanitized = Path::new(&clean)
@@ -188,7 +190,10 @@ pub fn resolve_cow_name(cow_name: &str, data_dir: &Path) -> String {
                 if p.extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("cow"))
                 {
-                    if let Some(stem) = p.file_stem().map(|s| s.to_string_lossy().into_owned()) {
+                    if let Some(stem) = p
+                        .file_stem()
+                        .map(|s| crate::sanitize::terminal_text(&s.to_string_lossy()))
+                    {
                         if !available_names.contains(&stem) {
                             available_names.push(stem);
                         }
@@ -199,7 +204,10 @@ pub fn resolve_cow_name(cow_name: &str, data_dir: &Path) -> String {
         let name_refs: Vec<&str> = available_names.iter().map(|s| s.as_str()).collect();
         if let Some(closest) = crate::cli::find_closest_match(cow_name, &name_refs) {
             eprintln!(
-                "\x1b[1;33m💡 Mascot '{cow_name}' not found. Did you mean '{closest}'? (Using '{closest}'). Run 'forgum list animals' for all available options.\x1b[0m"
+                "\x1b[1;33m💡 Mascot '{}' not found. Did you mean '{}'? (Using '{}'). Run 'forgum list animals' for all available options.\x1b[0m",
+                crate::sanitize::terminal_text(cow_name),
+                crate::sanitize::terminal_text(closest),
+                crate::sanitize::terminal_text(closest)
             );
             return closest.to_string();
         }
@@ -215,7 +223,8 @@ pub fn resolve_cow_name(cow_name: &str, data_dir: &Path) -> String {
             if p.extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("cow"))
             {
-                p.file_stem().map(|s| s.to_string_lossy().into_owned())
+                p.file_stem()
+                    .map(|s| crate::sanitize::terminal_text(&s.to_string_lossy()))
             } else {
                 None
             }
@@ -230,7 +239,8 @@ pub fn resolve_cow_name(cow_name: &str, data_dir: &Path) -> String {
                 if p.extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("cow"))
                 {
-                    p.file_stem().map(|s| s.to_string_lossy().into_owned())
+                    p.file_stem()
+                        .map(|s| crate::sanitize::terminal_text(&s.to_string_lossy()))
                 } else {
                     None
                 }
@@ -267,8 +277,12 @@ pub fn load_cow_from_path(
     tongue: &str,
     thoughts: &str,
 ) -> Result<String, String> {
-    let raw = forgum_platform::read_text_file_compatible(path)
-        .map_err(|e| format!("failed to read cow file {}: {e}", path.display()))?;
+    let raw = forgum_platform::read_text_file_compatible(path).map_err(|e| {
+        format!(
+            "failed to read cow file {}: {e}",
+            crate::sanitize::terminal_text_single_line(&path.display().to_string())
+        )
+    })?;
     Ok(expand_cow(&raw, eyes, tongue, thoughts))
 }
 
@@ -342,12 +356,12 @@ pub fn expand_cow_with_landmarks(
     let mut result = String::with_capacity(cow_template.len());
     let mut landmarks = Vec::new();
 
-    let sanitized_template = forgum_platform::strip_ansi_and_controls(cow_template);
+    let sanitized_template = crate::sanitize::terminal_text(cow_template);
     let cow_body = extract_heredoc_body(&sanitized_template);
 
-    let clean_eyes = forgum_platform::strip_ansi_and_controls(eyes);
-    let clean_tongue = forgum_platform::strip_ansi_and_controls(tongue);
-    let clean_thoughts = forgum_platform::strip_ansi_and_controls(thoughts);
+    let clean_eyes = crate::sanitize::terminal_text(eyes);
+    let clean_tongue = crate::sanitize::terminal_text(tongue);
+    let clean_thoughts = crate::sanitize::terminal_text(thoughts);
 
     let eye_chars: Vec<char> = clean_eyes.chars().collect();
     let left_eye = eye_chars.first().copied().unwrap_or('o').to_string();
@@ -948,6 +962,13 @@ pub fn default_cow_expanded(eyes: &str, tongue: &str, thoughts: &str) -> String 
 ///
 /// Returns the combined (bubble + cow) text ready for rendering.
 pub fn compose_scene_with_mode(cow_text: &str, bubble_text: &str, is_thought: bool) -> String {
+    // CWE-150 boundary: cow art, bubble text, eyes and thoughts can all come
+    // from CLI args, config files, fortune files, or IPC control messages.
+    let clean_cow = crate::sanitize::terminal_text(cow_text);
+    let cow_text = clean_cow.as_str();
+    let clean_bubble = crate::sanitize::terminal_text(bubble_text);
+    let bubble_text = clean_bubble.as_str();
+
     if bubble_text.is_empty() {
         return cow_text.to_string();
     }
@@ -1201,7 +1222,13 @@ pub fn str_display_width(s: &str) -> usize {
 }
 
 /// Wrap text to a maximum line width, breaking words if necessary.
+///
+/// S-3: this is a public helper whose output is emitted verbatim, so it
+/// sanitizes its input itself (widths are measured on the sanitized
+/// text). Callers such as `wrap_bubble` pre-sanitize too — harmless.
 pub fn wrap_words(text: &str, max_width: usize) -> Vec<String> {
+    let clean_text = crate::sanitize::terminal_text(text);
+    let text = clean_text.as_str();
     let mut out = Vec::new();
     let max_w = max_width.max(4);
 
@@ -1288,7 +1315,7 @@ pub fn wrap_words(text: &str, max_width: usize) -> Vec<String> {
 /// |_______________|
 /// ```
 pub fn wrap_bubble(text: &str, min_width: usize) -> String {
-    let clean_text = forgum_platform::strip_ansi_and_controls(text);
+    let clean_text = crate::sanitize::terminal_text(text);
     if clean_text.is_empty() {
         return String::new();
     }
@@ -1350,7 +1377,7 @@ pub fn wrap_bubble(text: &str, min_width: usize) -> String {
 ///  (_______________)
 /// ```
 pub fn wrap_thought_bubble(text: &str, cow_width: usize) -> String {
-    let clean_text = forgum_platform::strip_ansi_and_controls(text);
+    let clean_text = crate::sanitize::terminal_text(text);
     if clean_text.is_empty() {
         return String::new();
     }
@@ -1464,6 +1491,53 @@ pub fn render_cow_with_palette(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_cow_name_neutralizes_osc52() {
+        use crate::sanitize::test_helpers::{assert_no_terminal_injection, poisoned};
+        let dir = std::env::temp_dir().join("forgum_cwe150_cow_test");
+        let _ = std::fs::create_dir_all(dir.join("Cows"));
+        let out = resolve_cow_name(&poisoned("dragon"), &dir);
+        assert_no_terminal_injection(&out);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── CWE-150 entry-point regressions ───────────────────────────
+
+    #[test]
+    fn compose_scene_neutralizes_osc52_in_bubble_text() {
+        use crate::sanitize::test_helpers::{assert_no_terminal_injection, OSC52_FIXTURE};
+        let cow = "  ^__^\n  (oo)\\_";
+        let out = compose_scene_with_mode(cow, &format!("hi{OSC52_FIXTURE}"), false);
+        assert_no_terminal_injection(&out);
+    }
+
+    #[test]
+    fn wrap_bubble_neutralizes_osc52() {
+        use crate::sanitize::test_helpers::{assert_no_terminal_injection, OSC52_FIXTURE};
+        let out = wrap_bubble(&format!("say{OSC52_FIXTURE}"), 10);
+        assert_no_terminal_injection(&out);
+    }
+
+    #[test]
+    fn wrap_thought_bubble_neutralizes_osc52() {
+        use crate::sanitize::test_helpers::{assert_no_terminal_injection, OSC52_FIXTURE};
+        let out = wrap_thought_bubble(&format!("think{OSC52_FIXTURE}"), 20);
+        assert_no_terminal_injection(&out);
+    }
+
+    #[test]
+    fn expand_cow_with_landmarks_neutralizes_osc52_in_eyes_and_tongue() {
+        use crate::sanitize::test_helpers::{assert_no_terminal_injection, OSC52_FIXTURE};
+        let template = "$eyes\n---$thoughts---\n\\$tongue/";
+        let (out, _landmarks) = expand_cow_with_landmarks(
+            template,
+            &format!("oo{OSC52_FIXTURE}"),
+            &format!("U{OSC52_FIXTURE}"),
+            "\\\\",
+        );
+        assert_no_terminal_injection(&out);
+    }
 
     // ── expand_cow ────────────────────────────────────────────────
 

@@ -24,8 +24,16 @@ function Get-ForgumDaemonStatePath {
     if ($env:FORGUM_RUNTIME) {
         $base = $env:FORGUM_RUNTIME
     } elseif ($IsWindows -or $env:OS -eq 'Windows_NT') {
-        $base = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $env:USERPROFILE "AppData\Local" }
-        $base = Join-Path $base "Forgum"
+        # Unified Windows root (ADR-001): %USERPROFILE%\.config\forgum\runtime
+        $home = if ($env:USERPROFILE) { $env:USERPROFILE } elseif ($env:HOME) { $env:HOME } else { $env:APPDATA }
+        if ($home) {
+            $base = Join-Path (Join-Path (Join-Path $home '.config') 'forgum') 'runtime'
+        } elseif ($env:TEMP) {
+            $base = Join-Path (Join-Path (Join-Path $env:TEMP '.config') 'forgum') 'runtime'
+        } else {
+            # Mirror paths.rs ultimate Windows fallback (C:\.config\forgum).
+            $base = 'C:\.config\forgum\runtime'
+        }
     } else {
         $base = if ($env:XDG_RUNTIME_DIR) { $env:XDG_RUNTIME_DIR } else { "/tmp" }
         $base = Join-Path $base "Forgum"

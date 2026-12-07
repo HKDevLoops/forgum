@@ -64,6 +64,51 @@ pub struct UninstallReport {
     pub errors: Vec<String>,
 }
 
+/// P-7: recursively delete `dir` only if it is a real directory (never a
+/// symlink — `remove_dir_all` on a symlink/junction must not be reached,
+/// and a symlinked leaf is refused + reported instead). `expected_leaf`,
+/// when set, must match the final path component case-insensitively, so
+/// an env-derived path that resolves somewhere unexpected (empty env →
+/// cwd-relative `Forgum`, `..` escapes) is never purge-deleted.
+fn purge_remove_dir_all(
+    dir: &Path,
+    expected_leaf: Option<&str>,
+    logs: &mut Vec<String>,
+    errors: &mut Vec<String>,
+) -> bool {
+    let md = match std::fs::symlink_metadata(dir) {
+        Ok(md) => md,
+        Err(_) => return false,
+    };
+    if md.file_type().is_symlink() || !md.is_dir() {
+        errors.push(format!(
+            "Refusing to purge non-directory/symlink path: {}",
+            dir.display()
+        ));
+        return false;
+    }
+    if let Some(leaf) = expected_leaf {
+        let actual = dir.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+        if !actual.eq_ignore_ascii_case(leaf) {
+            errors.push(format!(
+                "Refusing to purge {}: leaf '{actual}' != expected '{leaf}'",
+                dir.display()
+            ));
+            return false;
+        }
+    }
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => {
+            logs.push(format!("✓ Deleted directory: {}", dir.display()));
+            true
+        }
+        Err(e) => {
+            errors.push(format!("Cannot remove {}: {e}", dir.display()));
+            false
+        }
+    }
+}
+
 /// Execute uninstallation according to the specified mode.
 pub fn perform_uninstallation(mode: UninstallMode) -> UninstallReport {
     let mut logs = Vec::new();
@@ -105,69 +150,45 @@ pub fn perform_uninstallation(mode: UninstallMode) -> UninstallReport {
     if mode == UninstallMode::Purge {
         logs.push("Purge mode active: excising user configuration, data, and cache...".to_string());
 
-        // Config directory (~/.config/forgum or %APPDATA%\Forgum)
+        // Unified config root (~/.config/forgum on every OS, incl. Windows — ADR-001)
         if let Ok(cfg_dir) = crate::paths::config_dir() {
-            if cfg_dir.exists() {
-                match std::fs::remove_dir_all(&cfg_dir) {
-                    Ok(_) => {
-                        logs.push(format!(
-                            "✓ Deleted configuration directory: {}",
-                            cfg_dir.display()
-                        ));
-                        config_removed = true;
-                    }
-                    Err(e) => errors.push(format!(
-                        "Cannot remove config dir {}: {e}",
-                        cfg_dir.display()
-                    )),
-                }
-            }
+            config_removed = purge_remove_dir_all(&cfg_dir, None, &mut logs, &mut errors);
         }
 
-        // Data directory
-        if let Ok(data_dir) = crate::paths::data_dir() {
-            if data_dir.exists() {
-                match std::fs::remove_dir_all(&data_dir) {
-                    Ok(_) => {
-                        logs.push(format!("✓ Deleted data directory: {}", data_dir.display()));
-                        data_removed = true;
-                    }
-                    Err(e) => errors.push(format!(
-                        "Cannot remove data dir {}: {e}",
-                        data_dir.display()
-                    )),
-                }
-            }
+        // Data directory (P-7: never trigger legacy migration during purge)
+        if let Ok(data_dir) = crate::paths::data_dir_without_migration() {
+            data_removed = purge_remove_dir_all(&data_dir, None, &mut logs, &mut errors);
         }
 
         // Log directory
         if let Ok(log_dir) = crate::paths::log_dir() {
-            if log_dir.exists() {
-                match std::fs::remove_dir_all(&log_dir) {
-                    Ok(_) => {
-                        logs.push(format!("✓ Deleted log directory: {}", log_dir.display()));
-                        logs_removed = true;
-                    }
-                    Err(e) => {
-                        errors.push(format!("Cannot remove log dir {}: {e}", log_dir.display()))
-                    }
-                }
-            }
+            logs_removed = purge_remove_dir_all(&log_dir, None, &mut logs, &mut errors);
         }
 
         // Runtime directory
         if let Ok(rt_dir) = crate::paths::runtime_dir() {
-            if rt_dir.exists() {
-                match std::fs::remove_dir_all(&rt_dir) {
-                    Ok(_) => {
-                        logs.push(format!("✓ Deleted runtime directory: {}", rt_dir.display()));
-                        runtime_removed = true;
-                    }
-                    Err(e) => errors.push(format!(
-                        "Cannot remove runtime dir {}: {e}",
-                        rt_dir.display()
-                    )),
-                }
+            runtime_removed = purge_remove_dir_all(&rt_dir, None, &mut logs, &mut errors);
+        }
+
+        // Legacy pre-ADR-001 split roots (Windows only): %APPDATA%\Forgum,
+        // %LOCALAPPDATA%\Forgum (incl. Logs), %TEMP%\Forgum.
+        // P-7: env-derived paths via the shared paths catalog helper
+        // (non-Unicode preserved, empty/`..`-relative rejected) — never
+        // `env::var` + unchecked remove_dir_all.
+        #[cfg(windows)]
+        {
+            let mut legacy: Vec<PathBuf> = Vec::new();
+            if let Some(a) = crate::paths::env_dir_candidate("APPDATA") {
+                legacy.push(a.join("Forgum"));
+            }
+            if let Some(l) = crate::paths::env_dir_candidate("LOCALAPPDATA") {
+                legacy.push(l.join("Forgum"));
+            }
+            if let Some(t) = crate::paths::env_dir_candidate("TEMP") {
+                legacy.push(t.join("Forgum"));
+            }
+            for dir in legacy {
+                let _ = purge_remove_dir_all(&dir, Some("Forgum"), &mut logs, &mut errors);
             }
         }
     } else {
@@ -388,5 +409,35 @@ mod tests {
                 || UninstallMode::Purge.description().contains("clean")
                 || UninstallMode::Purge.description().contains("erases")
         );
+    }
+
+    #[test]
+    fn purge_refuses_wrong_leaf_and_missing_paths() {
+        // P-7: env-derived paths with an unexpected leaf (e.g. empty
+        // APPDATA collapsing to cwd-relative `Forgum` mismatches are
+        // prevented at construction; here the leaf guard itself) and
+        // non-existent paths must never reach remove_dir_all.
+        let tmp = tempfile::tempdir().unwrap();
+        let wrong = tmp.path().join("definitely-not-forgum");
+        std::fs::create_dir_all(&wrong).unwrap();
+        let (mut logs, mut errors) = (Vec::new(), Vec::new());
+        assert!(!purge_remove_dir_all(
+            &wrong,
+            Some("Forgum"),
+            &mut logs,
+            &mut errors
+        ));
+        assert!(wrong.is_dir(), "refused path must survive");
+        assert!(!errors.is_empty());
+
+        let right = tmp.path().join("Forgum");
+        std::fs::create_dir_all(&right).unwrap();
+        assert!(purge_remove_dir_all(
+            &right,
+            Some("Forgum"),
+            &mut logs,
+            &mut errors
+        ));
+        assert!(!right.exists());
     }
 }

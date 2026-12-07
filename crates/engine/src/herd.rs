@@ -24,8 +24,12 @@ pub struct HerdEntry {
 }
 
 pub fn send_command(socket_path: &str, cmd: &str) -> Result<ControlResponse, String> {
-    let mut conn = forgum_platform::DaemonSocket::connect(Path::new(socket_path))
-        .map_err(|e| format!("failed to connect to {}: {e}", socket_path))?;
+    let mut conn = forgum_platform::DaemonSocket::connect(Path::new(socket_path)).map_err(|e| {
+        format!(
+            "failed to connect to {}: {e}",
+            crate::sanitize::terminal_text_single_line(socket_path)
+        )
+    })?;
 
     let payload = format!("{}\n", cmd);
     conn.write_response(&payload)
@@ -381,7 +385,13 @@ pub fn format_table(entries: &[HerdEntry]) -> String {
         };
         lines.push(format!(
             "{:<8} {:<16} {:<12} {:<6} {:<8.1} {:<8} {:<6}",
-            e.pid, e.session_id, e.effect, e.fps, e.speed, status, e.age
+            e.pid,
+            crate::sanitize::terminal_text_single_line(&e.session_id),
+            crate::sanitize::terminal_text_single_line(&e.effect),
+            e.fps,
+            e.speed,
+            status,
+            crate::sanitize::terminal_text_single_line(&e.age)
         ));
     }
 
@@ -392,6 +402,23 @@ pub fn format_table(entries: &[HerdEntry]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_table_neutralizes_osc52() {
+        use crate::sanitize::test_helpers::{assert_no_terminal_injection, OSC52_FIXTURE};
+        let entries = vec![HerdEntry {
+            session_id: format!("sess{OSC52_FIXTURE}"),
+            pid: 9,
+            alive: true,
+            effect: format!("fx{OSC52_FIXTURE}"),
+            fps: 30,
+            speed: 1.0,
+            paused: false,
+            age: format!("2m{OSC52_FIXTURE}"),
+            socket_path: "/tmp/s.sock".into(),
+        }];
+        assert_no_terminal_injection(&format_table(&entries));
+    }
 
     #[test]
     fn census_returns_vec() {

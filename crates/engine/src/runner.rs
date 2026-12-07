@@ -106,10 +106,10 @@ fn run_inner() -> ExitCode {
         Ok(v) => v,
         Err(e) => {
             if e.exit_code == 0 {
-                print!("{}", e.message);
+                print!("{}", crate::sanitize::terminal_text(&e.message));
                 return ExitCode::SUCCESS;
             }
-            eprintln!("{PROGRAM}: {}", e.message);
+            eprintln!("{PROGRAM}: {}", crate::sanitize::terminal_text(&e.message));
             return ExitCode::from(e.exit_code);
         }
     };
@@ -266,11 +266,14 @@ fn run_inner() -> ExitCode {
             };
             match fortune::random_fortune(&data) {
                 Some(f) => {
-                    println!("{f}");
+                    println!("{}", crate::sanitize::terminal_text(&f));
                     ExitCode::SUCCESS
                 }
                 None => {
-                    eprintln!("{PROGRAM}: no fortunes found in {}", data.display());
+                    eprintln!(
+                        "{PROGRAM}: no fortunes found in {}",
+                        crate::sanitize::terminal_text(&data.display().to_string())
+                    );
                     ExitCode::from(78)
                 }
             }
@@ -286,27 +289,35 @@ fn run_inner() -> ExitCode {
             install,
             render_args,
         }) => {
-            let target_shell_arg = shell.unwrap_or_else(|| {
-                let detected =
-                    forgum_platform::shell::Shell::detect_current_shell().unwrap_or(Shell::Bash);
-                match detected {
-                    Shell::Bash => cli::ShellArg::Bash,
-                    Shell::Zsh => cli::ShellArg::Zsh,
-                    Shell::Fish => cli::ShellArg::Fish,
-                    Shell::Pwsh => cli::ShellArg::Pwsh,
-                    Shell::Cmd => cli::ShellArg::Cmd,
-                    Shell::PowerShell => cli::ShellArg::PowerShell,
-                    Shell::Elvish => cli::ShellArg::Elvish,
-                    Shell::Nushell => cli::ShellArg::Nushell,
-                    Shell::Carapace => cli::ShellArg::Carapace,
-                    Shell::Xonsh => cli::ShellArg::Xonsh,
-                    Shell::Tcsh => cli::ShellArg::Tcsh,
-                    Shell::Ksh => cli::ShellArg::Ksh,
-                    Shell::Ion => cli::ShellArg::Ion,
-                    Shell::Oil => cli::ShellArg::Oil,
-                    Shell::Yash => cli::ShellArg::Yash,
-                }
-            });
+            // Effective config drives init defaults: `default_shell` picks the
+            // shell when none is named on the CLI, `auto_render_on_prompt`
+            // bakes the prompt gate into the generated hook, and a config
+            // `banner = true` forwards --banner in the hook's render args.
+            let init_scene = build_scene_config(&args).unwrap_or_default();
+            let detected_shell =
+                forgum_platform::shell::Shell::detect_current_shell().unwrap_or(Shell::Bash);
+            let resolved_shell = forgum_engine::init::resolve_init_shell(
+                shell.map(Shell::from),
+                &init_scene.default_shell,
+                detected_shell,
+            );
+            let target_shell_arg = match resolved_shell {
+                Shell::Bash => cli::ShellArg::Bash,
+                Shell::Zsh => cli::ShellArg::Zsh,
+                Shell::Fish => cli::ShellArg::Fish,
+                Shell::Pwsh => cli::ShellArg::Pwsh,
+                Shell::Cmd => cli::ShellArg::Cmd,
+                Shell::PowerShell => cli::ShellArg::PowerShell,
+                Shell::Elvish => cli::ShellArg::Elvish,
+                Shell::Nushell => cli::ShellArg::Nushell,
+                Shell::Carapace => cli::ShellArg::Carapace,
+                Shell::Xonsh => cli::ShellArg::Xonsh,
+                Shell::Tcsh => cli::ShellArg::Tcsh,
+                Shell::Ksh => cli::ShellArg::Ksh,
+                Shell::Ion => cli::ShellArg::Ion,
+                Shell::Oil => cli::ShellArg::Oil,
+                Shell::Yash => cli::ShellArg::Yash,
+            };
 
             if matches!(target_shell_arg, cli::ShellArg::List) {
                 let table = forgum_engine::options_table::render_options("shells");
@@ -405,7 +416,7 @@ fn run_inner() -> ExitCode {
             if args.text_only {
                 combined_render_args.push("--text-only".to_string());
             }
-            if args.banner {
+            if args.banner || init_scene.banner {
                 combined_render_args.push("--banner".to_string());
             }
             if let Some(duration_seconds) = args.duration {
@@ -418,10 +429,11 @@ fn run_inner() -> ExitCode {
             }
             combined_render_args.extend(render_args);
 
-            let hook = forgum_engine::init::generate_hook_with_args(
+            let hook = forgum_engine::init::generate_hook_with_args_and_auto_render(
                 shell,
                 &engine_path,
                 &combined_render_args,
+                init_scene.auto_render_on_prompt,
             );
 
             if install {
@@ -451,21 +463,25 @@ fn run_inner() -> ExitCode {
                         }
                         match std::fs::write(&rc_path, updated) {
                             Ok(_) => {
-                                println!("\x1b[1;32m✓\x1b[0m Forgum shell integration successfully installed into {}", rc_path.display());
+                                println!("\x1b[1;32m✓\x1b[0m Forgum shell integration successfully installed into {}", crate::sanitize::terminal_text(&rc_path.display().to_string()));
                                 match shell {
                                     Shell::Pwsh | Shell::PowerShell => {
                                         println!("\x1b[36m💡 Run `. $PROFILE` or restart your shell to activate.\x1b[0m");
                                     }
                                     _ => {
-                                        println!("\x1b[36m💡 Run `source {}` or restart your shell to activate.\x1b[0m", rc_path.display());
+                                        let rc_clean = crate::sanitize::terminal_text_single_line(
+                                            &rc_path.display().to_string(),
+                                        );
+                                        println!("\x1b[36m💡 Run `source '{}'` or restart your shell to activate.\x1b[0m", rc_clean.replace('\'', "'\\''"));
                                     }
                                 }
                                 ExitCode::SUCCESS
                             }
                             Err(e) => {
                                 eprintln!(
-                                    "{PROGRAM}: failed to write shell RC file {}: {e}",
-                                    rc_path.display()
+                                    "{PROGRAM}: failed to write shell RC file {}: {}",
+                                    crate::sanitize::terminal_text(&rc_path.display().to_string()),
+                                    crate::sanitize::terminal_text(&e.to_string())
                                 );
                                 ExitCode::from(1)
                             }
@@ -473,12 +489,12 @@ fn run_inner() -> ExitCode {
                     }
                     None => {
                         eprintln!("{PROGRAM}: automatic installation is not supported for shell '{shell}'. Please copy the hook manually:");
-                        print!("{hook}");
+                        print!("{}", crate::sanitize::terminal_text(&hook));
                         ExitCode::from(1)
                     }
                 }
             } else {
-                print!("{hook}");
+                print!("{}", crate::sanitize::terminal_text(&hook));
                 if cfg!(feature = "tui") {
                     if matches!(shell, Shell::Cmd) {
                         println!("rem run `forgum config --tui` to customize your cow");
@@ -579,10 +595,13 @@ fn run_inner() -> ExitCode {
                 println!("Executing: \x1b[1;33m{}\x1b[0m\n", mode.title());
                 let report = forgum_platform::perform_uninstallation(mode);
                 for log in report.logs {
-                    println!("  {log}");
+                    println!("  {}", crate::sanitize::terminal_text(&log));
                 }
                 for err in report.errors {
-                    eprintln!("  \x1b[1;31m✗\x1b[0m {err}");
+                    eprintln!(
+                        "  \x1b[1;31m✗\x1b[0m {}",
+                        crate::sanitize::terminal_text(&err)
+                    );
                 }
                 println!("\n\x1b[1;32m✓ Uninstallation completed.\x1b[0m");
                 ExitCode::SUCCESS
@@ -637,7 +656,10 @@ fn run_inner() -> ExitCode {
 
             if let Some(target_fmt_str) = migrate.as_deref() {
                 let Some(target_fmt) = ConfigFormat::from_extension(target_fmt_str) else {
-                    eprintln!("{PROGRAM}: unsupported format '{target_fmt_str}'. Supported: json, yaml, toml");
+                    eprintln!(
+                        "{PROGRAM}: unsupported format '{}'. Supported: json, yaml, toml",
+                        crate::sanitize::terminal_text(target_fmt_str)
+                    );
                     return ExitCode::from(1);
                 };
                 let cfg_dir = match config_dir() {
@@ -652,12 +674,15 @@ fn run_inner() -> ExitCode {
                         println!(
                             "Successfully migrated configuration to {} ({})",
                             target_fmt.display_name(),
-                            new_path.display()
+                            crate::sanitize::terminal_text(&new_path.display().to_string())
                         );
                         return ExitCode::SUCCESS;
                     }
                     Err(e) => {
-                        eprintln!("{PROGRAM}: migration failed: {e}");
+                        eprintln!(
+                            "{PROGRAM}: migration failed: {}",
+                            crate::sanitize::terminal_text(&e.to_string())
+                        );
                         return ExitCode::from(e.exit_code() as u8);
                     }
                 }
@@ -702,11 +727,11 @@ fn run_inner() -> ExitCode {
                     let cfg = read_config_file(&cfg_path).unwrap_or_default();
                     match forgum_engine::config::get_config_value(&cfg, &k) {
                         Ok(val) => {
-                            println!("{val}");
+                            println!("{}", crate::sanitize::terminal_text(&val));
                             ExitCode::SUCCESS
                         }
                         Err(e) => {
-                            eprintln!("{e}");
+                            eprintln!("{}", crate::sanitize::terminal_text(&e));
                             ExitCode::from(1)
                         }
                     }
@@ -714,7 +739,7 @@ fn run_inner() -> ExitCode {
                 ConfigOp::Set(k, v) => {
                     let mut cfg = read_config_file(&cfg_path).unwrap_or_default();
                     if let Err(e) = forgum_engine::config::set_config_value(&mut cfg, &k, &v) {
-                        eprintln!("{e}");
+                        eprintln!("{}", crate::sanitize::terminal_text(&e));
                         return ExitCode::from(1);
                     }
                     if let Err(e) = write_config_file(&cfg_path, &cfg, cfg_format) {
@@ -722,8 +747,10 @@ fn run_inner() -> ExitCode {
                         return ExitCode::from(e.exit_code() as u8);
                     }
                     println!(
-                        "set {k} = {v} in {} ({})",
-                        cfg_path.display(),
+                        "set {} = {} in {} ({})",
+                        crate::sanitize::terminal_text(&k),
+                        crate::sanitize::terminal_text(&v),
+                        crate::sanitize::terminal_text(&cfg_path.display().to_string()),
                         cfg_format.display_name()
                     );
                     ExitCode::SUCCESS
@@ -756,9 +783,18 @@ fn run_inner() -> ExitCode {
         }) => {
             if path {
                 if let Some((dir, text, jsonl)) = forgum_engine::logger::get_log_paths() {
-                    println!("Log Directory: {}", dir.display());
-                    println!("Text Log:      {}", text.display());
-                    println!("JSONL Log:     {}", jsonl.display());
+                    println!(
+                        "Log Directory: {}",
+                        crate::sanitize::terminal_text(&dir.display().to_string())
+                    );
+                    println!(
+                        "Text Log:      {}",
+                        crate::sanitize::terminal_text(&text.display().to_string())
+                    );
+                    println!(
+                        "JSONL Log:     {}",
+                        crate::sanitize::terminal_text(&jsonl.display().to_string())
+                    );
                 } else {
                     eprintln!("{PROGRAM}: cannot determine log directory");
                 }
@@ -781,7 +817,7 @@ fn run_inner() -> ExitCode {
                         if content.is_empty() {
                             println!("Log file is empty or no events recorded yet.");
                         } else {
-                            print!("{content}");
+                            print!("{}", crate::sanitize::terminal_text(&content));
                         }
                         return ExitCode::SUCCESS;
                     }
@@ -864,7 +900,9 @@ fn run_inner() -> ExitCode {
                                     };
                                     println!(
                                         "{} [{}] {}",
-                                        level_badge, entry.target, entry.message
+                                        level_badge,
+                                        crate::sanitize::terminal_text_single_line(&entry.target),
+                                        crate::sanitize::terminal_text(&entry.message)
                                     );
                                 }
                             }
@@ -1463,7 +1501,7 @@ fn run_inner() -> ExitCode {
                 println!("No themes found.");
             } else {
                 for name in &themes {
-                    println!("{name}");
+                    println!("{}", crate::sanitize::terminal_text_single_line(name));
                 }
             }
             ExitCode::SUCCESS
@@ -1484,7 +1522,7 @@ fn run_inner() -> ExitCode {
                     println!("No custom themes found in configuration directory.");
                 } else {
                     for t in &themes {
-                        println!("  • {t}");
+                        println!("  • {}", crate::sanitize::terminal_text_single_line(t));
                     }
                 }
                 println!(
@@ -1504,7 +1542,10 @@ fn run_inner() -> ExitCode {
                     };
                     match theme.apply(&filter) {
                         Ok(n) => {
-                            println!("Applied theme '{name}' to {n} daemon(s).");
+                            println!(
+                                "Applied theme '{}' to {n} daemon(s).",
+                                crate::sanitize::terminal_text_single_line(&name)
+                            );
                             ExitCode::SUCCESS
                         }
                         Err(e) => {
@@ -1575,13 +1616,16 @@ fn run_inner() -> ExitCode {
         // ── say ─────────────────────────────────────────────────────
         Some(cli::Commands::Say { cmd }) => {
             let cmd_output = forgum_engine::say::execute_say_cmd(&cmd);
-            if args.image.is_some()
+            let scene_result = build_scene_config(&args);
+            let animated = args.image.is_some()
                 || args.banner
+                || scene_result.as_ref().is_ok_and(|s| s.banner)
                 || args.background
                 || args.effect.is_some()
-                || args.environment.is_some()
-            {
-                let mut scene = match build_scene_config(&args) {
+                || args.animation_type.is_some()
+                || args.environment.is_some();
+            if animated {
+                let mut scene = match scene_result {
                     Ok(s) => s,
                     Err(e) => {
                         eprintln!("{PROGRAM}: {e}");
@@ -1608,10 +1652,10 @@ fn run_inner() -> ExitCode {
             let cow = forgum_engine::timer::render_timer_cow(&result);
             println!("{cow}");
             if !result.stdout.is_empty() {
-                println!("{}", result.stdout);
+                println!("{}", crate::sanitize::terminal_text(&result.stdout));
             }
             if !result.stderr.is_empty() {
-                eprintln!("{}", result.stderr);
+                eprintln!("{}", crate::sanitize::terminal_text(&result.stderr));
             }
             forgum_engine::chime::maybe_chime_timer(args.chime, args.silent, result.exit_code == 0);
             ExitCode::from(result.exit_code as u8)
@@ -1652,6 +1696,8 @@ fn run_inner() -> ExitCode {
                     (fighter1.unwrap_or(name1), fighter2.unwrap_or(name2))
                 };
             if !headless && forgum_platform::is_stdout_tty() {
+                // R-6: battle bypasses SimState, so wire --aniso here.
+                forgum_engine::color::set_active_anisotropy(args.aniso.unwrap_or(16).clamp(1, 16));
                 forgum_engine::daemon::stop_session_daemon_and_reset_margins();
                 forgum_engine::battle::run_battle_live(&n1, &n2, winner, fps);
             } else {
@@ -1674,6 +1720,8 @@ fn run_inner() -> ExitCode {
                 .as_deref()
                 .and_then(forgum_engine::rps::RpsMove::from_str);
             if !headless && forgum_platform::is_stdout_tty() {
+                // R-6: RPS battle bypasses SimState, so wire --aniso here.
+                forgum_engine::color::set_active_anisotropy(args.aniso.unwrap_or(16).clamp(1, 16));
                 forgum_engine::daemon::stop_session_daemon_and_reset_margins();
                 forgum_engine::rps::run_rps_battle_live(&player, &cpu, parsed_choice, 1, fps);
             } else {
@@ -1693,7 +1741,10 @@ fn run_inner() -> ExitCode {
         // ── remote ─────────────────────────────────────────────────
         Some(cli::Commands::Remote { sub }) => match sub {
             cli::RemoteSub::Attach { host } => {
-                println!("Attaching to remote daemon on {}...", host);
+                println!(
+                    "Attaching to remote daemon on {}...",
+                    crate::sanitize::terminal_text(&host)
+                );
                 let peers = forgum_engine::remote::discover_remote_peers(&[host]);
                 if peers.is_empty() {
                     eprintln!("No remote daemons found. Is forgum running on the remote host?");
@@ -1701,8 +1752,16 @@ fn run_inner() -> ExitCode {
                 }
                 let leader = forgum_engine::remote::elect_leader(&peers);
                 if let Some(leader) = leader {
-                    println!("Connected to {} (leader: PID {})", leader.host, leader.pid);
-                    println!("Effect: {}, Speed: {:.1}", leader.effect, leader.speed);
+                    println!(
+                        "Connected to {} (leader: PID {})",
+                        crate::sanitize::terminal_text(&leader.host),
+                        leader.pid
+                    );
+                    println!(
+                        "Effect: {}, Speed: {:.1}",
+                        crate::sanitize::terminal_text(&leader.effect),
+                        leader.speed
+                    );
                 }
                 ExitCode::SUCCESS
             }
@@ -1714,7 +1773,7 @@ fn run_inner() -> ExitCode {
                         .unwrap_or_else(|_| "localhost".to_string());
                     forgum_engine::remote::sync_session_id(&user, &host)
                 });
-                println!("Sync session: {}", sid);
+                println!("Sync session: {}", crate::sanitize::terminal_text(&sid));
                 let peers = forgum_engine::remote::discover_remote_peers(&[]);
                 let table = forgum_engine::remote::format_peer_table(&peers);
                 print!("{}", table);
@@ -1815,7 +1874,7 @@ fn run_inner() -> ExitCode {
                                 return ExitCode::from(1);
                             }
                         } else {
-                            println!("{ascii_art}");
+                            println!("{}", crate::sanitize::terminal_text(&ascii_art));
                         }
                         ExitCode::SUCCESS
                     }
@@ -2006,8 +2065,14 @@ fn run_inner() -> ExitCode {
             let engine = forgum_engine::neural_dialogue::NeuralDialogueEngine::new(&data);
             let speech_text = engine.generate_thought(cow_name, topic.as_deref());
 
-            if args.banner || args.background || args.effect.is_some() {
-                let mut scene = match build_scene_config(&args) {
+            let scene_result = build_scene_config(&args);
+            let animated = args.banner
+                || scene_result.as_ref().is_ok_and(|s| s.banner)
+                || args.background
+                || args.effect.is_some()
+                || args.animation_type.is_some();
+            if animated {
+                let mut scene = match scene_result {
                     Ok(s) => s,
                     Err(e) => {
                         eprintln!("{PROGRAM}: {e}");
@@ -2038,110 +2103,118 @@ fn run_inner() -> ExitCode {
         }
 
         // ── pack ─────────────────────────────────────────────────────
-        Some(cli::Commands::Pack { sub }) => {
-            match sub {
-                cli::PackSub::Init { name, target_dir } => {
-                    match forgum_engine::pack_importer::scaffold_pack(&name, target_dir.as_deref())
-                    {
-                        Ok(dir) => {
-                            println!(
-                                "\x1b[1;32m✓\x1b[0m Scaffolded mascot pack '{name}' at {}",
-                                dir.display()
-                            );
-                            println!("  Edit '{}.cow' and 'manifest.json' then run 'forgum pack verify {}'", name, dir.display());
-                            ExitCode::SUCCESS
-                        }
-                        Err(e) => {
-                            eprintln!("{PROGRAM}: pack init: {e}");
-                            ExitCode::from(1)
-                        }
-                    }
-                }
-                cli::PackSub::Verify { path } => {
-                    match forgum_engine::pack_importer::verify_pack_path(&path) {
-                        Ok(manifest) => {
-                            println!("\x1b[1;32m✓\x1b[0m 6-Stage Security & Integrity Verification PASSED for '{}'", manifest.pack_id);
-                            println!("  Author:     {}", manifest.author);
-                            println!("  Version:    {}", manifest.version);
-                            println!("  Habitat:    {:?}", manifest.habitat);
-                            println!("  Base Anim:  {:?}", manifest.base_anim);
-                            println!("  Palette:    {:?}", manifest.palette_hex);
-                            println!("  Signature:  {}", manifest.dna_signature);
-                            ExitCode::SUCCESS
-                        }
-                        Err(e) => {
-                            eprintln!("\x1b[1;31m✗\x1b[0m Pack verification failed: {e}");
-                            ExitCode::from(1)
-                        }
-                    }
-                }
-                cli::PackSub::Import { path } => {
-                    match forgum_engine::pack_importer::import_mascot_pack_file(&path) {
-                        Ok(dest) => {
-                            println!(
-                                "\x1b[1;32m✓\x1b[0m Successfully imported mascot pack to {}",
-                                dest.display()
-                            );
-                            println!(
-                                "  You can now use it via: forgum --cow {}",
-                                path.file_name().and_then(|s| s.to_str()).unwrap_or("name")
-                            );
-                            ExitCode::SUCCESS
-                        }
-                        Err(e) => {
-                            eprintln!("{PROGRAM}: pack import: {e}");
-                            ExitCode::from(1)
-                        }
-                    }
-                }
-                cli::PackSub::Export { name, output } => {
-                    match forgum_engine::pack_importer::export_mascot_pack(&name, output.as_deref())
-                    {
-                        Ok(dest) => {
-                            println!("\x1b[1;32m✓\x1b[0m Successfully exported mascot pack '{name}' to {}", dest.display());
-                            ExitCode::SUCCESS
-                        }
-                        Err(e) => {
-                            eprintln!("{PROGRAM}: pack export: {e}");
-                            ExitCode::from(1)
-                        }
-                    }
-                }
-                cli::PackSub::List => {
-                    let packs = forgum_engine::pack_importer::list_installed_packs();
-                    if packs.is_empty() {
-                        println!("No custom mascot packs currently installed.");
-                        println!("Run 'forgum pack init <name>' to create one.");
-                    } else {
+        Some(cli::Commands::Pack { sub }) => match sub {
+            cli::PackSub::Init { name, target_dir } => {
+                match forgum_engine::pack_importer::scaffold_pack(&name, target_dir.as_deref()) {
+                    Ok(dir) => {
+                        let dir_clean =
+                            crate::sanitize::terminal_text_single_line(&dir.display().to_string());
+                        let name_clean = crate::sanitize::terminal_text_single_line(&name);
                         println!(
-                            "\x1b[1;36mInstalled Mascot Packs ({} total):\x1b[0m",
-                            packs.len()
-                        );
-                        for p in &packs {
-                            println!(
-                                "  • \x1b[1;32m{}\x1b[0m v{} by {} ({:?})",
-                                p.pack_id, p.version, p.author, p.habitat
+                                "\x1b[1;32m✓\x1b[0m Scaffolded mascot pack '{name_clean}' at {dir_clean}"
                             );
-                        }
+                        println!(
+                                "  Edit '{name_clean}.cow' and 'manifest.json' then run 'forgum pack verify {name_clean}'"
+                            );
+                        ExitCode::SUCCESS
                     }
-                    ExitCode::SUCCESS
-                }
-                cli::PackSub::Remove { name } => {
-                    match forgum_engine::pack_importer::remove_installed_pack(&name) {
-                        Ok(()) => {
-                            println!(
-                                "\x1b[1;32m✓\x1b[0m Successfully removed mascot pack '{name}'"
-                            );
-                            ExitCode::SUCCESS
-                        }
-                        Err(e) => {
-                            eprintln!("{PROGRAM}: pack remove: {e}");
-                            ExitCode::from(1)
-                        }
+                    Err(e) => {
+                        eprintln!(
+                            "{PROGRAM}: pack init: {}",
+                            crate::sanitize::terminal_text(&e)
+                        );
+                        ExitCode::from(1)
                     }
                 }
             }
-        }
+            cli::PackSub::Verify { path } => {
+                match forgum_engine::pack_importer::verify_pack_path(&path) {
+                    Ok(manifest) => {
+                        println!("\x1b[1;32m✓\x1b[0m 6-Stage Security & Integrity Verification PASSED for '{}'", manifest.pack_id);
+                        println!("  Author:     {}", manifest.author);
+                        println!("  Version:    {}", manifest.version);
+                        println!("  Habitat:    {:?}", manifest.habitat);
+                        println!("  Base Anim:  {:?}", manifest.base_anim);
+                        println!("  Palette:    {:?}", manifest.palette_hex);
+                        println!("  Signature:  {}", manifest.dna_signature);
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("\x1b[1;31m✗\x1b[0m Pack verification failed: {e}");
+                        ExitCode::from(1)
+                    }
+                }
+            }
+            cli::PackSub::Import { path } => {
+                match forgum_engine::pack_importer::import_mascot_pack_file(&path) {
+                    Ok(dest) => {
+                        println!(
+                            "\x1b[1;32m✓\x1b[0m Successfully imported mascot pack to {}",
+                            dest.display()
+                        );
+                        println!(
+                            "  You can now use it via: forgum --cow {}",
+                            path.file_name().and_then(|s| s.to_str()).unwrap_or("name")
+                        );
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("{PROGRAM}: pack import: {e}");
+                        ExitCode::from(1)
+                    }
+                }
+            }
+            cli::PackSub::Export { name, output } => {
+                match forgum_engine::pack_importer::export_mascot_pack(&name, output.as_deref()) {
+                    Ok(dest) => {
+                        println!(
+                            "\x1b[1;32m✓\x1b[0m Successfully exported mascot pack '{}' to {}",
+                            crate::sanitize::terminal_text_single_line(&name),
+                            crate::sanitize::terminal_text(&dest.display().to_string())
+                        );
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "{PROGRAM}: pack export: {}",
+                            crate::sanitize::terminal_text(&e)
+                        );
+                        ExitCode::from(1)
+                    }
+                }
+            }
+            cli::PackSub::List => {
+                let packs = forgum_engine::pack_importer::list_installed_packs();
+                if packs.is_empty() {
+                    println!("No custom mascot packs currently installed.");
+                    println!("Run 'forgum pack init <name>' to create one.");
+                } else {
+                    println!(
+                        "\x1b[1;36mInstalled Mascot Packs ({} total):\x1b[0m",
+                        packs.len()
+                    );
+                    for p in &packs {
+                        println!(
+                            "  • \x1b[1;32m{}\x1b[0m v{} by {} ({:?})",
+                            p.pack_id, p.version, p.author, p.habitat
+                        );
+                    }
+                }
+                ExitCode::SUCCESS
+            }
+            cli::PackSub::Remove { name } => {
+                match forgum_engine::pack_importer::remove_installed_pack(&name) {
+                    Ok(()) => {
+                        println!("\x1b[1;32m✓\x1b[0m Successfully removed mascot pack '{name}'");
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("{PROGRAM}: pack remove: {e}");
+                        ExitCode::from(1)
+                    }
+                }
+            }
+        },
 
         // ── version ──────────────────────────────────────────────────
         Some(cli::Commands::Version) => {
@@ -2266,8 +2339,17 @@ fn handle_status_command(args: &cli::Args) -> ExitCode {
     let source = forgum_platform::detect_installation_source();
     let detected_cfg = forgum_platform::detect_config_file(args.config.as_deref());
     let (config_path_display, config_fmt_display) = match &detected_cfg {
-        Ok((p, fmt)) => (p.display().to_string(), fmt.display_name().to_string()),
-        Err(e) => (format!("None ({e})"), "None".to_string()),
+        Ok((p, fmt)) => (
+            crate::sanitize::terminal_text_single_line(&p.display().to_string()),
+            crate::sanitize::terminal_text_single_line(&fmt.display_name()),
+        ),
+        Err(e) => (
+            format!(
+                "None ({})",
+                crate::sanitize::terminal_text_single_line(&e.to_string())
+            ),
+            "None".to_string(),
+        ),
     };
 
     let cfg = build_scene_config(args).unwrap_or_default();
@@ -2384,21 +2466,30 @@ fn handle_status_command(args: &cli::Args) -> ExitCode {
     // 2. Active User Configurations
     println!("{c_cyan}## Active User Configurations{c_reset}");
     println!("  • Config File:      {c_bold}{config_path_display}{c_reset} ({config_fmt_display})");
-    println!("  • Mascot (cow):     {c_yellow}'{}'{c_reset}", cfg.cow);
-    println!("  • Animation Effect: {c_yellow}'{}'{c_reset}", cfg.effect);
+    println!(
+        "  • Mascot (cow):     {c_yellow}'{}'{c_reset}",
+        crate::sanitize::terminal_text_single_line(&cfg.cow)
+    );
+    println!(
+        "  • Animation Effect: {c_yellow}'{}'{c_reset}",
+        crate::sanitize::terminal_text_single_line(&cfg.effect)
+    );
     println!("  • Target FPS:       {c_bold}{}{c_reset}", cfg.fps);
     println!(
         "  • Color Mode:       {c_yellow}'{}'{c_reset}{}",
-        cfg.color_mode,
+        crate::sanitize::terminal_text_single_line(&cfg.color_mode),
         if let Some(ref pal) = cfg.palette {
-            format!(" (palette: {pal})")
+            format!(
+                " (palette: {})",
+                crate::sanitize::terminal_text_single_line(pal)
+            )
         } else {
             String::new()
         }
     );
     println!(
         "  • Shell Attach:     {c_yellow}'{}'{c_reset}",
-        cfg.shell_attach_mode
+        crate::sanitize::terminal_text_single_line(&cfg.shell_attach_mode)
     );
     println!(
         "  • Auto on Prompt:   {c_bold}{}{c_reset}",
@@ -2419,13 +2510,22 @@ fn handle_status_command(args: &cli::Args) -> ExitCode {
             .unwrap_or_else(|| "auto".into())
     );
     if let Some(ref env) = cfg.environment {
-        println!("  • Environment:      {c_yellow}'{env}'{c_reset}");
+        println!(
+            "  • Environment:      {c_yellow}'{}'{c_reset}",
+            crate::sanitize::terminal_text_single_line(env)
+        );
     }
     if let Some(ref rd) = cfg.road {
-        println!("  • Road Texture:     {c_yellow}'{rd}'{c_reset}");
+        println!(
+            "  • Road Texture:     {c_yellow}'{}'{c_reset}",
+            crate::sanitize::terminal_text_single_line(rd)
+        );
     }
     if let Some(ref mtn) = cfg.mountain {
-        println!("  • Mountain Range:   {c_yellow}'{mtn}'{c_reset}");
+        println!(
+            "  • Mountain Range:   {c_yellow}'{}'{c_reset}",
+            crate::sanitize::terminal_text_single_line(mtn)
+        );
     }
     let accel_mode_str = cfg.accel_mode.as_deref().unwrap_or("auto");
     let (accel_device, accel_info) = forgum_platform::resolve_acceleration(
@@ -2657,7 +2757,7 @@ fn handle_update_command(
 
     let (has_update, _clean_remote) = match forgum_platform::fetch_remote_channel_version(channel) {
         Ok(remote_ver) => {
-            let clean_remote = remote_ver.trim_start_matches('v').to_string();
+            let clean_remote = crate::sanitize::terminal_text(remote_ver.trim_start_matches('v'));
             println!("\x1b[1;32mv{}\x1b[0m", clean_remote);
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -2737,7 +2837,7 @@ fn handle_update_command(
                 );
                 match forgum_platform::execute_git_update(git_status) {
                     Ok(msg) => {
-                        println!("{msg}");
+                        println!("{}", crate::sanitize::terminal_text(&msg));
                         return ExitCode::SUCCESS;
                     }
                     Err(e) => {
@@ -2761,11 +2861,11 @@ fn handle_update_command(
                 if let Some(ref mut git_status) = git_status_opt {
                     println!(
                         "\n\x1b[1;36m>> Pulling latest commits from origin/{}...\x1b[0m",
-                        git_status.remote_branch
+                        crate::sanitize::terminal_text(&git_status.remote_branch)
                     );
                     match forgum_platform::execute_git_update(git_status) {
                         Ok(msg) => {
-                            println!("{msg}");
+                            println!("{}", crate::sanitize::terminal_text(&msg));
                             println!("\n\x1b[1;32m✓ Git update and rebuild completed successfully.\x1b[0m");
                             prompt_completions_update_after_upgrade();
                             return ExitCode::SUCCESS;
@@ -2808,13 +2908,13 @@ fn handle_update_command(
 
     match forgum_platform::fetch_remote_channel_version(channel) {
         Ok(remote_ver) => {
-            let clean_remote = remote_ver.trim_start_matches('v');
+            let clean_remote = crate::sanitize::terminal_text(remote_ver.trim_start_matches('v'));
             println!("\x1b[1;32mv{}\x1b[0m", clean_remote);
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            let has_update = forgum_platform::is_newer_version(local_ver, clean_remote);
+            let has_update = forgum_platform::is_newer_version(local_ver, &clean_remote);
             let cache = forgum_platform::UpdateCheckCache {
                 last_checked: now,
                 latest_version: clean_remote.to_string(),
@@ -2868,13 +2968,19 @@ fn handle_update_command(
         );
         match forgum_platform::execute_standalone_update(channel) {
             Ok(msg) => {
-                println!("\n\x1b[1;32m✓ {msg}\x1b[0m");
+                println!(
+                    "\n\x1b[1;32m✓ {}\x1b[0m",
+                    crate::sanitize::terminal_text(&msg)
+                );
                 let _ = forgum_platform::clear_update_cache();
                 prompt_completions_update_after_upgrade();
                 ExitCode::SUCCESS
             }
             Err(err) => {
-                eprintln!("\x1b[1;31m✗ Upgrade failed:\x1b[0m {err}");
+                eprintln!(
+                    "\x1b[1;31m✗ Upgrade failed:\x1b[0m {}",
+                    crate::sanitize::terminal_text(&err)
+                );
                 ExitCode::from(1)
             }
         }
@@ -2882,14 +2988,17 @@ fn handle_update_command(
         match forgum_platform::execute_package_manager_action(chosen_pm, false) {
             Ok(output) => {
                 if !output.is_empty() {
-                    println!("{output}");
+                    println!("{}", crate::sanitize::terminal_text(&output));
                 }
                 println!("\n\x1b[1;32m✓ Update completed successfully.\x1b[0m");
                 let _ = forgum_platform::clear_update_cache();
                 if let Ok(recon_msg) =
                     forgum_platform::reconcile_package_manager_migration(chosen_pm)
                 {
-                    println!("\x1b[36m>> {recon_msg}\x1b[0m");
+                    println!(
+                        "\x1b[36m>> {}\x1b[0m",
+                        crate::sanitize::terminal_text(&recon_msg)
+                    );
                 }
                 prompt_completions_update_after_upgrade();
                 ExitCode::SUCCESS
@@ -2898,13 +3007,14 @@ fn handle_update_command(
                 eprintln!(
                     "\x1b[1;33m⚠️  Package manager update (`{}`) failed: {}\x1b[0m",
                     chosen_pm.name(),
-                    err
+                    crate::sanitize::terminal_text(&err)
                 );
                 println!("\x1b[36m>> Automatically falling back to direct celestial binary installation...\x1b[0m\n");
                 match forgum_platform::execute_standalone_update(channel) {
                     Ok(msg) => {
                         println!(
-                            "\n\x1b[1;32m✓ Standalone fallback update succeeded: {msg}\x1b[0m"
+                            "\n\x1b[1;32m✓ Standalone fallback update succeeded: {}\x1b[0m",
+                            crate::sanitize::terminal_text(&msg)
                         );
                         let _ = forgum_platform::clear_update_cache();
                         prompt_completions_update_after_upgrade();
@@ -2912,7 +3022,9 @@ fn handle_update_command(
                     }
                     Err(fallback_err) => {
                         eprintln!(
-                            "\x1b[1;31m✗ Both package manager and direct binary fallback failed:\x1b[0m\n  • Package manager error: {err}\n  • Direct binary fallback error: {fallback_err}"
+                            "\n\x1b[1;31m✗ Both package manager and direct binary fallback failed:\x1b[0m\n  • Package manager error: {}\n  • Direct binary fallback error: {}",
+                            crate::sanitize::terminal_text(&err),
+                            crate::sanitize::terminal_text(&fallback_err)
                         );
                         ExitCode::from(1)
                     }
@@ -2994,7 +3106,10 @@ fn handle_prune_command(yes: bool, dry_run: bool) -> ExitCode {
             "\n\x1b[90mPruning cancelled. You can manually remove shadowed binaries using:\x1b[0m"
         );
         for inst in &inactive {
-            println!("  {}", inst.manual_removal_command());
+            println!(
+                "  {}",
+                crate::sanitize::terminal_text(&inst.manual_removal_command())
+            );
         }
         println!();
         return ExitCode::SUCCESS;
@@ -3004,14 +3119,21 @@ fn handle_prune_command(yes: bool, dry_run: bool) -> ExitCode {
     let mut any_errors = false;
     for inst in &inactive {
         match forgum_platform::prune_shadow_installation(&inst.path) {
-            Ok(msg) => println!("  \x1b[1;32m✓\x1b[0m {msg}"),
+            Ok(msg) => println!(
+                "  \x1b[1;32m✓\x1b[0m {}",
+                crate::sanitize::terminal_text(&msg)
+            ),
             Err(e) => {
                 any_errors = true;
                 eprintln!(
-                    "  \x1b[1;31m✗\x1b[0m Failed to prune '{}': {e}",
-                    inst.path.display()
+                    "  \x1b[1;31m✗\x1b[0m Failed to prune '{}': {}",
+                    crate::sanitize::terminal_text(&inst.path.display().to_string()),
+                    crate::sanitize::terminal_text(&e.to_string())
                 );
-                println!("    Manual command: {}", inst.manual_removal_command());
+                println!(
+                    "    Manual command: {}",
+                    crate::sanitize::terminal_text(&inst.manual_removal_command())
+                );
             }
         }
     }
@@ -3251,18 +3373,22 @@ fn handle_think_command(mut args: cli::Args, thought: Vec<String>) -> ExitCode {
         return spawn_daemon_parent(&args);
     }
 
-    // 4. If explicit animation flags were passed, run bounded foreground animation.
-    let has_explicit_animation =
-        args.animation.is_some() || args.effect.is_some() || args.duration.is_some() || args.banner;
+    // 4. If explicit animation flags were passed (CLI or config banner),
+    // run bounded foreground animation.
+    let mut scene = match build_scene_config(&args) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{PROGRAM}: {e}");
+            return ExitCode::from(65);
+        }
+    };
+    let has_explicit_animation = args.animation.is_some()
+        || args.effect.is_some()
+        || args.duration.is_some()
+        || args.banner
+        || scene.banner;
 
     if has_explicit_animation {
-        let mut scene = match build_scene_config(&args) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("{PROGRAM}: {e}");
-                return ExitCode::from(65);
-            }
-        };
         scene.think = true;
         scene.text = thought_text;
         scene.background = false;
@@ -3274,7 +3400,7 @@ fn handle_think_command(mut args: cli::Args, thought: Vec<String>) -> ExitCode {
     }
 
     // 5. Standalone cowthink mode: print static composed thought cow cleanly to stdout.
-    let mut scene = build_scene_config(&args).unwrap_or_default();
+    // (scene already built above)
     scene.think = true;
     scene.text = thought_text;
     resolve_scene_randomness(&mut scene, &data, &args);
@@ -3701,18 +3827,17 @@ fn render_subcommand_with_scene(
         return run_daemon_child(args);
     }
 
-    let is_split_mode = !args.banner
-        && (args.split_scroll
-            || scene.split_scroll
-            || args.reserve_rows.is_some()
-            || scene.reserve_rows.is_some()
-            || args.split_ratio.is_some()
-            || scene.split_ratio.is_some()
-            || scene.shell_attach_mode == "split");
+    // Single dispatch source of truth: config-file banner/split_mode land
+    // in `scene` via build_scene_config, so both CLI flags and config keys
+    // select the same loop (precmd -> banner, disabled -> foreground, ...).
+    let dispatch = forgum_engine::split_scroll::resolve_split_dispatch(&scene);
+    let effective_banner = dispatch == forgum_engine::split_scroll::SplitDispatch::Banner;
 
-    let wants_native_split = !args.banner
-        && (args.split_mode.as_deref() == Some("native")
-            || (scene.split_mode.as_deref() == Some("native") && is_split_mode));
+    let wants_native_split = !effective_banner
+        && (forgum_engine::split_scroll::canonical_split_mode(
+            args.split_mode.as_deref().unwrap_or(""),
+        ) == Some("native")
+            || dispatch == forgum_engine::split_scroll::SplitDispatch::Native);
 
     if wants_native_split {
         let caps = forgum_platform::detect_capabilities();
@@ -3748,12 +3873,12 @@ fn render_subcommand_with_scene(
             .unwrap_or_else(|| "forgum".to_string());
 
         let mut forward_args: Vec<String> = vec![current_bin];
-        for arg in std::env::args().skip(1) {
-            if arg == "--split-mode" || arg == "native" {
-                continue;
-            }
-            forward_args.push(arg);
-        }
+        // R-3: strip `--split-mode` in both forms (and its value) so the
+        // child cannot re-enter native spawning or inherit the value as
+        // stray message text.
+        forward_args.extend(forgum_engine::split_scroll::strip_split_mode_flag(
+            &std::env::args().skip(1).collect::<Vec<_>>(),
+        ));
         let has_subcommand = forward_args.iter().skip(1).any(|a| {
             matches!(
                 a.as_str(),
@@ -3976,7 +4101,7 @@ fn render_subcommand_with_scene(
     }
 
     if args.text_only || scene.text_only {
-        println!("{}", scene.text);
+        println!("{}", crate::sanitize::terminal_text(&scene.text));
         return ExitCode::SUCCESS;
     }
 
@@ -4062,7 +4187,7 @@ fn render_subcommand_with_scene(
     // competing rendering. Cleaned up via Drop when we exit.
     let (_pane_guard, cmd_rx) = PaneGuard::acquire(&session_id, instance_id);
 
-    let result = if args.banner {
+    let result = if dispatch == forgum_engine::split_scroll::SplitDispatch::Banner {
         render::render_loop_banner(
             out,
             scene,
@@ -4073,7 +4198,11 @@ fn render_subcommand_with_scene(
             data,
             &cmd_rx,
         )
-    } else if scene.background || scene.split_scroll || args.split_scroll {
+    } else if matches!(
+        dispatch,
+        forgum_engine::split_scroll::SplitDispatch::Background
+            | forgum_engine::split_scroll::SplitDispatch::Native
+    ) {
         render::render_loop_background(
             out,
             scene,

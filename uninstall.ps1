@@ -37,8 +37,14 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# Locate binary if available
-$installDir = if ($env:FORGUM_INSTALL_DIR) { $env:FORGUM_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Forgum' }
+# Locate binary if available.
+# P-8: never Join-Path on a possibly-unset env var under 'Stop' — fall
+# through the same non-empty chain as paths.rs (empty/`$null` skips).
+$installDir = if ($env:FORGUM_INSTALL_DIR) { $env:FORGUM_INSTALL_DIR }
+              elseif ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Forgum' }
+              elseif ($env:USERPROFILE) { Join-Path (Join-Path (Join-Path $env:USERPROFILE 'AppData') 'Local') 'Forgum' }
+              elseif ($HOME) { Join-Path $HOME 'Forgum' }
+              else { 'Forgum' }
 $binPath = Join-Path $installDir 'forgum.exe'
 if (-not (Test-Path -LiteralPath $binPath)) {
     $binPath = Join-Path $installDir 'forgum-engine.exe'
@@ -74,10 +80,13 @@ $profilePaths = @(
     $PROFILE.CurrentUserCurrentHost,
     $PROFILE.CurrentUserAllHosts,
     (Join-Path $HOME '.bashrc'),
-    (Join-Path $HOME '.zshrc'),
-    (Join-Path $env:APPDATA 'fish\config.fish'),
-    (Join-Path $env:APPDATA 'nushell\config.nu')
+    (Join-Path $HOME '.zshrc')
 )
+# P-8: APPDATA may be unset — only join when present.
+if ($env:APPDATA) {
+    $profilePaths += (Join-Path $env:APPDATA 'fish\config.fish')
+    $profilePaths += (Join-Path $env:APPDATA 'nushell\config.nu')
+}
 
 foreach ($p in $profilePaths) {
     if ($p -and (Test-Path -LiteralPath $p)) {
@@ -100,7 +109,7 @@ foreach ($p in $profilePaths) {
                 Write-Host "✓ Removed hooks from $p" -ForegroundColor Green
             }
         } catch {
-            Write-Warning "Could not update profile $p: $_"
+            Write-Warning "Could not update profile ${p}: $_"
         }
     }
 }
@@ -141,12 +150,35 @@ if (Test-Path -LiteralPath $aliasExe) {
 # 5. Method handling: Soft vs Purge
 if ($Method -eq 'Purge') {
     Write-Host ">> Executing Purge: Deleting all user configuration, logs, and cache..." -ForegroundColor Yellow
-    $dirsToPurge = @(
-        $installDir,
-        (Join-Path $env:APPDATA 'Forgum'),
-        (Join-Path $HOME '.config\forgum'),
-        (Join-Path $env:LOCALAPPDATA 'Forgum')
-    )
+    # Unified root (ADR-001): %USERPROFILE%\.config\forgum holds config, data, logs, runtime.
+    # Purge removes the new root AND the pre-ADR-001 leftovers (%APPDATA%\Forgum,
+    # %LOCALAPPDATA%\Forgum incl. Logs). Soft uninstall never reaches this branch,
+    # so user configuration under ~/.config/forgum is preserved there.
+    # P-8: every Join-Path below is guarded by a non-empty env check
+    # (paths.rs semantics); $HOME is the always-present final fallback.
+    $purgeHome = if ($env:USERPROFILE) { $env:USERPROFILE } elseif ($HOME) { $HOME } elseif ($env:APPDATA) { $env:APPDATA } elseif ($env:TEMP) { $env:TEMP } else { $HOME }
+    $dirsToPurge = @()
+    # Containment: recursively delete $installDir only when explicitly
+    # configured (FORGUM_INSTALL_DIR) or resolved under a known home root.
+    $installResolved = [System.IO.Path]::GetFullPath($installDir)
+    $knownRoots = @($env:USERPROFILE, $HOME, $env:LOCALAPPDATA, $env:APPDATA) | Where-Object { $_ }
+    $installContained = [bool]$env:FORGUM_INSTALL_DIR
+    if (-not $installContained) {
+        foreach ($root0 in $knownRoots) {
+            if ($installResolved.StartsWith([System.IO.Path]::GetFullPath($root0), [System.StringComparison]::OrdinalIgnoreCase)) {
+                $installContained = $true
+                break
+            }
+        }
+    }
+    if ($installContained) { $dirsToPurge += $installDir }
+    if ($purgeHome) { $dirsToPurge += (Join-Path $purgeHome '.config\forgum') }
+    if ($env:APPDATA) { $dirsToPurge += (Join-Path $env:APPDATA 'Forgum') }
+    if ($env:LOCALAPPDATA) {
+        $localLegacy = Join-Path $env:LOCALAPPDATA 'Forgum'
+        $dirsToPurge += $localLegacy
+        $dirsToPurge += (Join-Path $localLegacy 'Logs')
+    }
     foreach ($d in $dirsToPurge) {
         if (Test-Path -LiteralPath $d) {
             Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue

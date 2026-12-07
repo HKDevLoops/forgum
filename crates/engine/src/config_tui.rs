@@ -22,7 +22,10 @@ pub fn run(path: &std::path::Path) -> i32 {
         let code = match forgum_tui::run_config_tui(path) {
             Ok(()) => 0,
             Err(e) => {
-                eprintln!("config tui error: {e}");
+                eprintln!(
+                    "config tui error: {}",
+                    crate::sanitize::terminal_text(&e.to_string())
+                );
                 1
             }
         };
@@ -49,7 +52,10 @@ pub fn run_standalone(initial_tab: Option<&str>) -> i32 {
         let code = match forgum_tui::run_standalone_tui(initial_tab) {
             Ok(()) => 0,
             Err(e) => {
-                eprintln!("tui error: {e}");
+                eprintln!(
+                    "tui error: {}",
+                    crate::sanitize::terminal_text(&e.to_string())
+                );
                 1
             }
         };
@@ -76,7 +82,10 @@ pub fn run_installer_wizard() -> i32 {
         let code = match forgum_tui::run_installer_wizard() {
             Ok(()) => 0,
             Err(e) => {
-                eprintln!("installer error: {e}");
+                eprintln!(
+                    "installer error: {}",
+                    crate::sanitize::terminal_text(&e.to_string())
+                );
                 1
             }
         };
@@ -102,7 +111,10 @@ pub fn run_uninstaller_wizard() -> i32 {
         let code = match forgum_tui::run_uninstaller_wizard() {
             Ok(()) => 0,
             Err(e) => {
-                eprintln!("uninstaller error: {e}");
+                eprintln!(
+                    "uninstaller error: {}",
+                    crate::sanitize::terminal_text(&e.to_string())
+                );
                 1
             }
         };

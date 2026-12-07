@@ -83,6 +83,7 @@ Installation Source: Standalone Binary
 Binary Location:     C:\Users\haris\AppData\Local\Forgum\forgum.exe
 Version:             0.0.15-beta
 ```
+> **Note:** The **binary location** (e.g. `%LOCALAPPDATA%\Forgum\forgum.exe` for standalone installs, or a package-manager shim such as `~/scoop/shims/forgum.exe`) is entirely separate from the **configuration root** (`%USERPROFILE%\.config\forgum` on Windows, `~/.config/forgum` on Linux/macOS) — removing or reinstalling the binary never touches your config, data, logs, or runtime state.
 
 ### Switch to Nightly Channel
 ```bash

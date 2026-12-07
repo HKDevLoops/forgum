@@ -45,9 +45,15 @@ pub fn is_ssh_session() -> bool {
 
 /// Get the local user for socket naming.
 pub fn local_user() -> String {
-    std::env::var("USER")
+    let raw = std::env::var("USER")
         .or_else(|_| std::env::var("LOGNAME"))
-        .unwrap_or_else(|_| "unknown".to_string())
+        .unwrap_or_else(|_| "unknown".to_string());
+    clean_env_user(&raw)
+}
+
+/// Sanitize an env-derived user name before it reaches a terminal or socket path.
+fn clean_env_user(raw: &str) -> String {
+    crate::sanitize::terminal_text_single_line(raw)
 }
 
 /// Generate a deterministic sync session ID from a user and host.
@@ -308,7 +314,13 @@ pub fn format_peer_table(peers: &[RemoteDaemon]) -> String {
         let leader = if peer.is_leader { " *" } else { "" };
         output.push_str(&format!(
             "{:<8} {:<12} {:<12} {:<10} {:<6.1} {}{}\n",
-            peer.pid, peer.host, peer.session_id, peer.effect, peer.speed, age_str, leader
+            peer.pid,
+            crate::sanitize::terminal_text_single_line(&peer.host),
+            crate::sanitize::terminal_text_single_line(&peer.session_id),
+            crate::sanitize::terminal_text_single_line(&peer.effect),
+            peer.speed,
+            age_str,
+            leader
         ));
     }
 
@@ -318,6 +330,23 @@ pub fn format_peer_table(peers: &[RemoteDaemon]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_peer_table_and_clean_env_user_neutralize_osc52() {
+        use crate::sanitize::test_helpers::{assert_no_terminal_injection, OSC52_FIXTURE};
+        let peers = vec![RemoteDaemon {
+            pid: 7,
+            host: format!("host{OSC52_FIXTURE}"),
+            session_id: format!("sess{OSC52_FIXTURE}"),
+            socket_path: PathBuf::from("/tmp/s"),
+            effect: format!("fx{OSC52_FIXTURE}"),
+            speed: 1.0,
+            age: Duration::from_secs(3),
+            is_leader: false,
+        }];
+        assert_no_terminal_injection(&format_peer_table(&peers));
+        assert_no_terminal_injection(&clean_env_user(&format!("alice{OSC52_FIXTURE}")));
+    }
 
     #[test]
     fn is_ssh_detects_env_false() {

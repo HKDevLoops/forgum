@@ -4,7 +4,40 @@
 //! All color math is pure — no external crate dependencies. OKLCH
 //! interpolation is done manually using the polar form of Oklab.
 
+use std::sync::atomic::{AtomicU8, Ordering};
+
 use crate::framebuffer::Color;
+
+/// Process-wide active anisotropic filtering level (clamped to 1..=16).
+///
+/// Set from `SceneConfig::anisotropic_filtering` when a scene starts
+/// (`SimState::new`, and the battle/RPS live entries in `runner.rs`).
+/// The default of 16 reproduces the historical hardcoded
+/// `AnisotropicSampler16x::new(16)` behavior byte-for-byte, so renders are
+/// unchanged unless `--aniso` is passed.
+///
+/// R-6 limitation (documented, by design of the sampler API): the level
+/// is process-wide, not per-scene — the last scene/entry to start wins,
+/// and there is no live-update path (no IPC control message changes it;
+/// hot-swap does not re-read it). True per-scene isolation would require
+/// threading the level through every `sample_palette_anisotropic_*`
+/// call site instead of reading this global.
+static ACTIVE_ANISOTROPY: AtomicU8 = AtomicU8::new(16);
+
+/// Set the process-wide anisotropic filtering level (clamped to 1..=16).
+pub fn set_active_anisotropy(level: u8) {
+    ACTIVE_ANISOTROPY.store(level.clamp(1, 16), Ordering::Relaxed);
+}
+
+/// Current process-wide anisotropic filtering level (1..=16, default 16).
+#[must_use]
+pub fn active_anisotropy() -> u8 {
+    ACTIVE_ANISOTROPY.load(Ordering::Relaxed)
+}
+
+/// Serializes tests that mutate the process-wide anisotropy level.
+#[cfg(test)]
+pub(crate) static ANISO_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 // ── Hex color parsing ──────────────────────────────────────────────
 
@@ -200,8 +233,10 @@ pub fn sample_palette_bilinear_color(palette: &[(u8, u8, u8)], u: f32, v: f32) -
     Color { r, g, b, a: 255 }
 }
 
-/// Sample a color palette with 16x anisotropic filtering given continuous coordinates `(u, v)`
-/// and screen-space partial derivatives, accounting for the 1:2 terminal cell aspect ratio.
+/// Sample a color palette with anisotropic filtering at the process-wide
+/// active level (see [`active_anisotropy`], default 16x) given continuous
+/// coordinates `(u, v)` and screen-space partial derivatives, accounting for
+/// the 1:2 terminal cell aspect ratio.
 pub fn sample_palette_anisotropic_16x(
     palette: &[(u8, u8, u8)],
     u: f32,
@@ -211,7 +246,7 @@ pub fn sample_palette_anisotropic_16x(
     du_dy: f32,
     dv_dy: f32,
 ) -> (u8, u8, u8) {
-    let sampler = crate::pixel_engine::AnisotropicSampler16x::new(16);
+    let sampler = crate::pixel_engine::AnisotropicSampler16x::new(active_anisotropy());
     let col = sampler.sample_palette_16x(palette, u, v, du_dx, dv_dx, du_dy, dv_dy);
     (col.r, col.g, col.b)
 }
@@ -791,5 +826,39 @@ mod tests {
             );
             prev = curr;
         }
+    }
+
+    #[test]
+    fn test_active_anisotropy_level_changes_palette_sampling() {
+        let _guard = ANISO_TEST_LOCK.lock().unwrap();
+        let palette = &[(255, 0, 0), (0, 255, 0), (0, 0, 255)];
+        // Anisotropic footprint (derivatives along v dominate): with level 1
+        // the sampler collapses to a single bilinear sample at (u, v).
+        let (u, v, du_dx, dv_dx, du_dy, dv_dy) = (0.37, 0.5, 0.05, 0.0, 0.0, 0.10);
+
+        set_active_anisotropy(1);
+        assert_eq!(active_anisotropy(), 1);
+        let aniso1 = sample_palette_anisotropic_16x(palette, u, v, du_dx, dv_dx, du_dy, dv_dy);
+        assert_eq!(
+            aniso1,
+            sample_palette_bilinear(palette, u, v),
+            "aniso=1 must reduce to a single bilinear sample"
+        );
+
+        set_active_anisotropy(16);
+        assert_eq!(active_anisotropy(), 16);
+        let aniso16 = sample_palette_anisotropic_16x(palette, u, v, du_dx, dv_dx, du_dy, dv_dy);
+        assert_ne!(
+            aniso16, aniso1,
+            "aniso=16 must average multiple footprint samples and differ from aniso=1"
+        );
+
+        // Out-of-range levels clamp into 1..=16.
+        set_active_anisotropy(0);
+        assert_eq!(active_anisotropy(), 1);
+        set_active_anisotropy(200);
+        assert_eq!(active_anisotropy(), 16);
+        // Restore the default so other tests observe the historical behavior.
+        set_active_anisotropy(16);
     }
 }

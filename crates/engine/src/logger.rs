@@ -168,13 +168,17 @@ pub fn log_diagnostic(
     let timestamp_human = now.format("%Y-%m-%d %H:%M:%S%.3f").to_string();
     let timestamp_iso = now.to_rfc3339();
 
+    // C-3/S-1: sanitize at the write boundary too — the text log is a
+    // single-line-per-entry sink re-emitted to terminals, so caller text
+    // (e.g. an unsanitized cow name carrying OSC 52) must never reach the
+    // log file raw, and embedded newlines must not forge log lines.
     let entry = LogEntry {
         timestamp: timestamp_iso,
         level: level.as_str().to_string(),
-        target: target.to_string(),
-        message: message.to_string(),
-        user_hint: user_hint.map(|s| s.to_string()),
-        developer_hint: developer_hint.map(|s| s.to_string()),
+        target: crate::sanitize::terminal_text_single_line(target),
+        message: crate::sanitize::terminal_text_single_line(message),
+        user_hint: user_hint.map(crate::sanitize::terminal_text_single_line),
+        developer_hint: developer_hint.map(crate::sanitize::terminal_text_single_line),
     };
 
     let Ok(log_dir) = forgum_platform::log_dir() else {
@@ -205,8 +209,8 @@ pub fn log_diagnostic(
             "[{}] [{:<5}] [{}] {}",
             timestamp_human,
             level.as_str(),
-            target,
-            message
+            entry.target,
+            entry.message
         );
         if let Some(ref uh) = entry.user_hint {
             line.push_str(&format!(" [USER: {uh}]"));
@@ -430,9 +434,18 @@ pub fn open_log_in_system(open_directory: bool) -> Result<std::path::PathBuf, st
     if !is_tty {
         // Non-interactive fallback: display paths
         println!("\x1b[1;36m━━━ Forgum Log Paths ━━━\x1b[0m");
-        println!("  • Text Log:      {}", target_path.display());
-        println!("  • JSONL Log:     {}", jsonl.display());
-        println!("  • Log Directory: {}\n", dir.display());
+        println!(
+            "  • Text Log:      {}",
+            crate::sanitize::terminal_text(&target_path.display().to_string())
+        );
+        println!(
+            "  • JSONL Log:     {}",
+            crate::sanitize::terminal_text(&jsonl.display().to_string())
+        );
+        println!(
+            "  • Log Directory: {}\n",
+            crate::sanitize::terminal_text(&dir.display().to_string())
+        );
         return Ok(target_path);
     }
 
@@ -443,7 +456,8 @@ pub fn open_log_in_system(open_directory: bool) -> Result<std::path::PathBuf, st
         let mode = if ed.is_terminal { "terminal" } else { "GUI" };
         println!(
             "  \x1b[1m[{num}]\x1b[0m Open with {} (`{}`) \x1b[90m[{mode}]\x1b[0m",
-            ed.name, ed.command
+            crate::sanitize::terminal_text_single_line(&ed.name),
+            crate::sanitize::terminal_text_single_line(&ed.command)
         );
     }
     println!(
@@ -462,19 +476,31 @@ pub fn open_log_in_system(open_directory: bool) -> Result<std::path::PathBuf, st
 
     if choice.is_empty() || choice == "p" || choice == "path" || choice == "paths" {
         println!("\n\x1b[1;36m━━━ Forgum Log Paths ━━━\x1b[0m");
-        println!("  • Text Log:      {}", target_path.display());
-        println!("  • JSONL Log:     {}", jsonl.display());
-        println!("  • Log Directory: {}\n", dir.display());
+        println!(
+            "  • Text Log:      {}",
+            crate::sanitize::terminal_text(&target_path.display().to_string())
+        );
+        println!(
+            "  • JSONL Log:     {}",
+            crate::sanitize::terminal_text(&jsonl.display().to_string())
+        );
+        println!(
+            "  • Log Directory: {}\n",
+            crate::sanitize::terminal_text(&dir.display().to_string())
+        );
         return Ok(target_path);
     }
 
     if choice == "c" || choice == "cat" || choice == "raw" {
         println!(
             "\n\x1b[1;36m━━━ Forgum Raw Text Log ({}) ━━━\x1b[0m\n",
-            target_path.display()
+            crate::sanitize::terminal_text(&target_path.display().to_string())
         );
         if let Ok(content) = fs::read_to_string(&target_path) {
-            print!("{content}");
+            // CWE-150: log content may contain attacker-controlled text (mascot
+            // names, thoughts, CLI values) that was recorded before sanitizing;
+            // neutralize it before dumping to the terminal.
+            print!("{}", crate::sanitize::terminal_text(&content));
         } else {
             println!("\x1b[90m(Log file is empty)\x1b[0m");
         }
@@ -492,15 +518,22 @@ pub fn open_log_in_system(open_directory: bool) -> Result<std::path::PathBuf, st
             let ed = &other_editors[idx - 1];
             println!(
                 "\x1b[1;36m>> Opening Forgum log with {}...\x1b[0m\n",
-                ed.name
+                crate::sanitize::terminal_text_single_line(&ed.name)
             );
             match forgum_platform::open_in_editor(ed, &target_path) {
                 Ok(()) => {
-                    println!("\x1b[1;32m✓\x1b[0m Closed Forgum log viewer ({})", ed.name);
+                    println!(
+                        "\x1b[1;32m✓\x1b[0m Closed Forgum log viewer ({})",
+                        crate::sanitize::terminal_text_single_line(&ed.name)
+                    );
                     return Ok(target_path);
                 }
                 Err(e) => {
-                    eprintln!("\x1b[1;31m✗ Failed to launch {}: {e}\x1b[0m", ed.name);
+                    eprintln!(
+                        "\x1b[1;31m✗ Failed to launch {}: {}\x1b[0m",
+                        crate::sanitize::terminal_text_single_line(&ed.name),
+                        crate::sanitize::terminal_text_single_line(&e.to_string())
+                    );
                 }
             }
         }
@@ -508,9 +541,18 @@ pub fn open_log_in_system(open_directory: bool) -> Result<std::path::PathBuf, st
 
     // Default fallback
     println!("\n\x1b[1;36m━━━ Forgum Log Paths ━━━\x1b[0m");
-    println!("  • Text Log:      {}", target_path.display());
-    println!("  • JSONL Log:     {}", jsonl.display());
-    println!("  • Log Directory: {}\n", dir.display());
+    println!(
+        "  • Text Log:      {}",
+        crate::sanitize::terminal_text_single_line(&target_path.display().to_string())
+    );
+    println!(
+        "  • JSONL Log:     {}",
+        crate::sanitize::terminal_text_single_line(&jsonl.display().to_string())
+    );
+    println!(
+        "  • Log Directory: {}\n",
+        crate::sanitize::terminal_text_single_line(&dir.display().to_string())
+    );
 
     Ok(target_path)
 }
@@ -572,20 +614,26 @@ pub fn format_log_table(entries: &[LogEntry]) -> String {
             _ => "\x1b[90m",         // gray
         };
 
-        // Format timestamp cleanly with safe char boundary truncation
-        let ts = safe_truncate_str(&entry.timestamp, 23);
-        let target_display = safe_truncate_str(&entry.target, 20);
-        let msg_display = if entry.message.len() > 54 {
-            format!("{}...", safe_truncate_str(&entry.message, 51))
+        // C-3: entries read back from disk may predate write-side
+        // sanitization — sanitize every field at this terminal sink
+        // (single-line) before truncating/formatting, never re-emit raw.
+        let ts_clean = crate::sanitize::terminal_text_single_line(&entry.timestamp);
+        let ts = safe_truncate_str(&ts_clean, 23);
+        let target_clean = crate::sanitize::terminal_text_single_line(&entry.target);
+        let target_display = safe_truncate_str(&target_clean, 20);
+        let level_clean = crate::sanitize::terminal_text_single_line(&entry.level);
+        let msg_clean = crate::sanitize::terminal_text_single_line(&entry.message);
+        let msg_display = if msg_clean.len() > 54 {
+            format!("{}...", safe_truncate_str(&msg_clean, 51))
         } else {
-            entry.message.clone()
+            msg_clean.clone()
         };
 
         out.push_str(&format!(
             "\x1b[1;36m│\x1b[0m {:<24} \x1b[1;36m│\x1b[0m {}{:<5}\x1b[0m \x1b[1;36m│\x1b[0m {:<20} \x1b[1;36m│\x1b[0m {:<54} \x1b[1;36m│\x1b[0m\n",
             ts,
             level_color,
-            entry.level,
+            level_clean,
             target_display,
             msg_display
         ));
@@ -595,9 +643,11 @@ pub fn format_log_table(entries: &[LogEntry]) -> String {
     out.push_str(&format!(
         "\x1b[90mTotal logs: {} | Log directory: {}\x1b[0m\n",
         entries.len(),
-        forgum_platform::log_dir()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|_| "unknown".to_string())
+        crate::sanitize::terminal_text_single_line(
+            &forgum_platform::log_dir()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| "unknown".to_string())
+        )
     ));
     out.push_str("\x1b[90mAccess Commands: 'forgum logs -w' (stream) | 'forgum logs -o' (open in editor) | 'forgum logs -D' (triage bugs)\x1b[0m\n");
     out
@@ -841,7 +891,10 @@ pub fn format_diagnostic_report(report: &DiagnosticReport) -> String {
     } else {
         for (i, action) in report.user_action_items.iter().enumerate() {
             let num = format!("{}. ", i + 1);
-            let display = safe_truncate_str(action, 80);
+            // CWE-150: hints are derived from log content (externally influenced);
+            // scrub before the terminal dashboard sink.
+            let action_clean = crate::sanitize::terminal_text_single_line(action);
+            let display = safe_truncate_str(&action_clean, 80);
             out.push_str(&format!(
                 "\x1b[1;36m┃\x1b[0m  \x1b[1m{}{:<81}\x1b[0m\x1b[1;36m┃\x1b[0m\n",
                 num, display
@@ -864,18 +917,23 @@ pub fn format_diagnostic_report(report: &DiagnosticReport) -> String {
             };
             out.push_str(&format!(
                 "\x1b[1;36m┃\x1b[0m  • \x1b[1m{}\x1b[0m (Subsystem: \x1b[36m{}\x1b[0m | Threat: {}{}\x1b[0m | Count: {})\x1b[1;36m\n",
-                bug.pattern, bug.subsystem, threat_color, bug.threat_level, bug.frequency
+                crate::sanitize::terminal_text_single_line(&bug.pattern),
+                crate::sanitize::terminal_text_single_line(&bug.subsystem),
+                threat_color,
+                crate::sanitize::terminal_text_single_line(&bug.threat_level),
+                bug.frequency
             ));
             out.push_str(&format!(
                 "\x1b[1;36m┃\x1b[0m    \x1b[90m↳ Code Fix: {}\x1b[0m\x1b[1;36m\n",
-                bug.suggested_fix
+                crate::sanitize::terminal_text_single_line(&bug.suggested_fix)
             ));
         }
         for (i, dev_hint) in report.developer_action_items.iter().enumerate() {
             let num = format!("  [{}] ", i + 1);
             out.push_str(&format!(
                 "\x1b[1;36m┃\x1b[0m  \x1b[33m{}{}\x1b[0m\n",
-                num, dev_hint
+                num,
+                crate::sanitize::terminal_text_single_line(dev_hint)
             ));
         }
     }
@@ -934,6 +992,54 @@ mod tests {
         let table = format_log_table(&entries);
         assert!(table.contains("engine::core"));
         assert!(table.contains("Multiple conflicting"));
+    }
+
+    #[test]
+    fn format_diagnostic_report_strips_terminal_injection_from_hints() {
+        use crate::sanitize::test_helpers::{assert_no_osc52_payload, poisoned};
+        let report = DiagnosticReport {
+            total_logs: 1,
+            errors_count: 1,
+            warnings_count: 0,
+            info_count: 0,
+            debug_count: 0,
+            active_issues: vec![],
+            uprising_bugs: vec![BugAnomaly {
+                pattern: poisoned("frame desync"),
+                subsystem: poisoned("renderer"),
+                threat_level: poisoned("HIGH"),
+                frequency: 3,
+                suggested_fix: poisoned("clamp delta"),
+            }],
+            user_action_items: vec![poisoned("restart the daemon")],
+            developer_action_items: vec![poisoned("audit the scheduler")],
+        };
+        let out = format_diagnostic_report(&report);
+        assert_no_osc52_payload(&out);
+        assert!(out.contains("frame desync"));
+        assert!(out.contains("restart the daemon"));
+        assert!(out.contains("audit the scheduler"));
+    }
+
+    #[test]
+    fn format_log_table_neutralizes_osc52_and_newline_forgery() {
+        use crate::sanitize::test_helpers::{assert_no_osc52_payload, OSC52_FIXTURE};
+        let entries = vec![LogEntry {
+            timestamp: format!("2026-08-20T11:00:00{OSC52_FIXTURE}"),
+            level: format!("INFO{OSC52_FIXTURE}"),
+            target: format!("tgt{OSC52_FIXTURE}\nFORGEDROW"),
+            message: format!("hello{OSC52_FIXTURE}\nFORGEDLOG"),
+            user_hint: None,
+            developer_hint: None,
+        }];
+        let table = format_log_table(&entries);
+        // The table legitimately emits its own ANSI styling, but no raw
+        // OSC 52 payload may pass through, and the forged second line
+        // must not appear at the start of a line.
+        assert_no_osc52_payload(&table);
+        assert!(!table.contains("\nFORGEDLOG"), "{table:?}");
+        assert!(!table.contains("\nFORGEDROW"), "{table:?}");
+        assert!(table.contains("FORGEDLOG"));
     }
 
     #[test]

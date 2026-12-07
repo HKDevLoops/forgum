@@ -47,13 +47,15 @@ pub fn format_duration(secs: f64) -> String {
 }
 
 pub fn render_timer_cow(result: &TimerResult) -> String {
+    // CWE-150: the command string is argv-derived; scrub it before the cow box.
+    let command = crate::sanitize::terminal_text_single_line(&result.command);
     let duration_str = format_duration(result.duration_secs);
     let status_symbol = if result.exit_code == 0 { "✓" } else { "✗" };
 
     let max_cmd_len = 36;
     let mut display_cmd = String::new();
     let mut cur_w = 0;
-    for ch in result.command.chars() {
+    for ch in command.chars() {
         let cw = crate::cow::char_display_width(ch);
         if cur_w + cw > max_cmd_len {
             display_cmd.push_str("...");
@@ -63,7 +65,7 @@ pub fn render_timer_cow(result: &TimerResult) -> String {
         cur_w += cw;
     }
     if display_cmd.is_empty() {
-        display_cmd = result.command.clone();
+        display_cmd = command.clone();
     }
 
     let cmd_w = crate::cow::str_display_width(&display_cmd);
@@ -118,6 +120,21 @@ mod tests {
     #[test]
     fn format_duration_boundary_1s() {
         assert_eq!(format_duration(1.0), "1.00s");
+    }
+
+    #[test]
+    fn timer_cow_strips_terminal_injection_from_command() {
+        use crate::sanitize::test_helpers::{assert_no_terminal_injection, poisoned};
+        let result = TimerResult {
+            command: poisoned("forgum --message hi"),
+            duration_secs: 1.5,
+            exit_code: 0,
+            stdout: String::new(),
+            stderr: String::new(),
+        };
+        let out = render_timer_cow(&result);
+        assert_no_terminal_injection(&out);
+        assert!(out.contains("forgum --message hi"));
     }
 
     #[test]

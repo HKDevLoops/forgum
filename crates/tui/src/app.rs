@@ -399,7 +399,7 @@ pub const SHELL_ATTACH_OPTIONS: &[&str] = &["startup", "prompt", "clear", "split
 
 /// Dropdown option choices for SplitMode.
 pub const SPLIT_MODE_OPTIONS: &[&str] = &[
-    "seamless", "auto", "decstbm", "native", "precmd", "disabled",
+    "seamless", "auto", "decstbm", "bounded", "native", "precmd", "disabled",
 ];
 
 /// Curated catalog of interactive feature discovery suggestions and tips for Forgum.
@@ -1005,7 +1005,7 @@ impl ConfigField {
             ConfigField::TextOnly => "Print speech bubble text directly without ASCII cow mascot art",
             ConfigField::Banner => "Inline fastfetch-style banner output without switching alternate screen",
             ConfigField::Aspect => "Target aspect ratio preset: auto (detect from terminal), 21:9 (ultrawide), 16:9 (widescreen), 16:10 (tall), 4:3 (classic), 1:1 (square), narrow (split)",
-            ConfigField::AspectMode => "Aspect ratio adaptation strategy: preset (lock to fixed aspect math), dynamic (recalculate on resize), auto (context-aware)",
+            ConfigField::AspectMode => "Aspect ratio adaptation strategy: preset (lock mountain aspect math to a fixed preset), dynamic (recalculate on resize), auto (context-aware)",
             ConfigField::UpdateMethod => "Package manager / update method used by 'forgum update': prompt (ask each time), auto, zypper, scoop, winget, homebrew, apt, dnf, pacman, cargo, standalone",
             ConfigField::CheckUpdates => "Automatically check for upstream updates in background (24h cache TTL) and notify when newer version is available",
         }
@@ -4757,6 +4757,9 @@ export extern "forgum" [
 
                 if is_integer_numeric && !c.is_ascii_digit() && c != 's' && c != 'f' && c != 'p' {
                     // Ignore non-digit characters on numeric fields so buffer isn't corrupted
+                } else if c.is_control() {
+                    // S-7: never let control/paste escapes enter the
+                    // live buffer (it is rendered pre-commit).
                 } else if is_float_numeric && !c.is_ascii_digit() && c != '.' {
                     // Ignore non-digit/period characters on float ratio fields
                 } else if self.edit_initial {
@@ -4772,6 +4775,14 @@ export extern "forgum" [
     }
 
     fn commit_config_edit(&mut self) {
+        // CWE-150 choke point: every text/numeric commit consumes this buffer
+        // (and echoes it in status messages), so neutralize it once here.
+        // S-7: the edit UI is single-line — collapse \n/\r/\t too so
+        // status messages cannot be forged into extra lines.
+        let clean_buffer =
+            forgum_platform::strip_ansi_and_controls(&self.config_edit_buffer.clone())
+                .replace(['\n', '\r', '\t'], " ");
+        self.config_edit_buffer = clean_buffer;
         let field = ConfigField::ALL[self.config_field_idx];
         match field {
             ConfigField::Duration => {
@@ -6660,14 +6671,33 @@ export extern "forgum" [
         f.render_widget(list, area);
     }
 
+    /// S-7: display-safe view of the live edit buffer. The buffer is
+    /// seeded from existing config values and rendered *before* commit,
+    /// so it is sanitized here at the render sink — poison already in a
+    /// config value (or a pasted escape) never reaches the ratatui
+    /// backend raw. Newlines/tabs collapse to spaces (single-line field).
+    fn edit_buffer_display(&self) -> String {
+        forgum_platform::strip_ansi_and_controls(&self.config_edit_buffer)
+            .replace(['\n', '\r', '\t'], " ")
+    }
+
     /// Render formatted value string for a ConfigField.
+    ///
+    /// S-7: the returned string is rendered into ratatui spans, so the
+    /// whole display string is sanitized at this sink — non-edit
+    /// branches also interpolate raw config values (text, eyes, ...).
     pub fn field_value(&self, field: ConfigField, is_sel: bool) -> String {
+        forgum_platform::strip_ansi_and_controls(&self.field_value_inner(field, is_sel))
+            .replace(['\n', '\r', '\t'], " ")
+    }
+
+    fn field_value_inner(&self, field: ConfigField, is_sel: bool) -> String {
         match field {
             ConfigField::Duration => {
                 if is_sel && self.editing_config {
                     format!(
                         "✎ [ {}_ ] (Enter: Commit | Esc: Cancel)",
-                        self.config_edit_buffer
+                        self.edit_buffer_display()
                     )
                 } else if self.config.duration == 0 {
                     "0s (infinite / run until signal) [Enter/e: Edit Number | +/-: Step]".into()
@@ -6680,7 +6710,7 @@ export extern "forgum" [
             }
             ConfigField::Fps => {
                 if is_sel && self.editing_config {
-                    format!("✎ [ {}_ ]", self.config_edit_buffer)
+                    format!("✎ [ {}_ ]", self.edit_buffer_display())
                 } else {
                     format!(
                         "{} fps [Space/Enter: Toggle | ←/→: Adjust | e: Type]",
@@ -6690,7 +6720,7 @@ export extern "forgum" [
             }
             ConfigField::Text => {
                 if is_sel && self.editing_config {
-                    format!("✎ [ {}_ ]", self.config_edit_buffer)
+                    format!("✎ [ {}_ ]", self.edit_buffer_display())
                 } else if self.config.text.is_empty() {
                     "\"\" (no bubble) [Enter/e: Edit Text]".into()
                 } else {
@@ -6706,7 +6736,7 @@ export extern "forgum" [
             }
             ConfigField::ThoughtInterval => {
                 if is_sel && self.editing_config {
-                    format!("✎ [ {}_ ]", self.config_edit_buffer)
+                    format!("✎ [ {}_ ]", self.edit_buffer_display())
                 } else {
                     format!(
                         "{}s [Enter/e: Edit | +/-: Step]",
@@ -6716,14 +6746,14 @@ export extern "forgum" [
             }
             ConfigField::Eyes => {
                 if is_sel && self.editing_config {
-                    format!("✎ [ {}_ ]", self.config_edit_buffer)
+                    format!("✎ [ {}_ ]", self.edit_buffer_display())
                 } else {
                     format!("'{}' [Enter to edit]", self.config.eyes)
                 }
             }
             ConfigField::Tongue => {
                 if is_sel && self.editing_config {
-                    format!("✎ [ {}_ ]", self.config_edit_buffer)
+                    format!("✎ [ {}_ ]", self.edit_buffer_display())
                 } else {
                     format!("'{}' [Enter to edit]", self.config.tongue)
                 }
@@ -6737,7 +6767,7 @@ export extern "forgum" [
                 if !is_natural {
                     "🔒 [Locked: Select 'natural' Color Mode]".into()
                 } else if is_sel && self.editing_config {
-                    format!("✎ [ {}_ ]", self.config_edit_buffer)
+                    format!("✎ [ {}_ ]", self.edit_buffer_display())
                 } else {
                     let vars = forgum_platform::biome::get_mascot_variations(&self.config.cow);
                     let idx = self.current_variation_index(vars);
@@ -6806,7 +6836,7 @@ export extern "forgum" [
             }
             ConfigField::DefaultShell => {
                 if is_sel && self.editing_config {
-                    format!("✎ [ {}_ ]", self.config_edit_buffer)
+                    format!("✎ [ {}_ ]", self.edit_buffer_display())
                 } else if self.config.default_shell.is_empty() {
                     "auto (detected) [Enter/e: Edit | ←/→: Cycle]".into()
                 } else {
@@ -6825,7 +6855,7 @@ export extern "forgum" [
             }
             ConfigField::SplitRatio => {
                 if is_sel && self.editing_config {
-                    format!("✎ [ {}_ ]", self.config_edit_buffer)
+                    format!("✎ [ {}_ ]", self.edit_buffer_display())
                 } else if let Some(r) = self.config.split_ratio {
                     format!("{:.2} [Enter/e: Edit | +/-: Step]", r)
                 } else {
@@ -6834,7 +6864,7 @@ export extern "forgum" [
             }
             ConfigField::ReserveRows => {
                 if is_sel && self.editing_config {
-                    format!("✎ [ {}_ ]", self.config_edit_buffer)
+                    format!("✎ [ {}_ ]", self.edit_buffer_display())
                 } else if let Some(r) = self.config.reserve_rows {
                     format!("{} rows [Enter/e: Edit | +/-: Step]", r)
                 } else {
@@ -6843,7 +6873,7 @@ export extern "forgum" [
             }
             ConfigField::ReserveCols => {
                 if is_sel && self.editing_config {
-                    format!("✎ [ {}_ ]", self.config_edit_buffer)
+                    format!("✎ [ {}_ ]", self.edit_buffer_display())
                 } else if let Some(c) = self.config.reserve_cols {
                     format!("{} cols [Enter/e: Edit | +/-: Step]", c)
                 } else {
@@ -6852,7 +6882,7 @@ export extern "forgum" [
             }
             ConfigField::Image => {
                 if is_sel && self.editing_config {
-                    format!("✎ [ {}_ ]", self.config_edit_buffer)
+                    format!("✎ [ {}_ ]", self.edit_buffer_display())
                 } else if let Some(img) = &self.config.image {
                     format!("'{}' [Enter/e: Edit Path]", img)
                 } else {
@@ -6861,7 +6891,7 @@ export extern "forgum" [
             }
             ConfigField::Editor => {
                 if is_sel && self.editing_config {
-                    format!("✎ [ {}_ ]", self.config_edit_buffer)
+                    format!("✎ [ {}_ ]", self.edit_buffer_display())
                 } else {
                     format!(
                         "{} (←/→ cycle | Enter/e: Type)",
@@ -6977,7 +7007,7 @@ export extern "forgum" [
                     _ => "",
                 };
                 if is_sel && self.editing_config {
-                    format!("✎ [ {}_ ]", self.config_edit_buffer)
+                    format!("✎ [ {}_ ]", self.edit_buffer_display())
                 } else {
                     format!("{cur}{desc} (←/→ cycle | Enter/e: Edit)")
                 }
@@ -9163,6 +9193,24 @@ mod tests {
         )))
         .unwrap();
         assert_eq!(app.installer_view_mode, 0);
+    }
+
+    #[test]
+    fn field_value_and_edit_buffer_display_neutralize_injection() {
+        // S-7: poisoned config values / edit buffer must not reach the
+        // ratatui backend raw, pre-commit or otherwise.
+        let mut app = ConfigApp::new(None, None, Some(Tab::Config));
+        app.config.text = "hi\u{1b}]52;c;RVZFU0FGRQ==\u{7}".into();
+        app.config_edit_buffer = "buf\u{1b}]52;c;RVZFU0FGRQ==\u{7}\nFORGED".into();
+        app.editing_config = true;
+        for field in ConfigField::ALL.iter().copied() {
+            let shown = app.field_value(field, true);
+            assert!(!shown.contains('\u{1b}'), "{field:?}: {shown:?}");
+            assert!(!shown.contains('\n'), "{field:?}: {shown:?}");
+            assert!(!shown.contains("]52;"), "{field:?}: {shown:?}");
+        }
+        let shown = app.edit_buffer_display();
+        assert!(!shown.contains('\u{1b}') && !shown.contains('\n'));
     }
 
     #[test]

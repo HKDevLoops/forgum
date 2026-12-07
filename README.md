@@ -68,7 +68,7 @@
    - [Primary Command Flags Table](#primary-command-flags-table)
    - [Expressions & Mood Modifiers Table](#expressions--mood-modifiers-table)
    - [Color Modes & Palettes Table](#color-modes--palettes-table)
-   - [Unified 17-Key Configuration Schema](#unified-17-key-configuration-schema)
+   - [Core Configuration Schema](#core-configuration-schema)
 7. [🧮 Under The Hood: Kinematics & Nature Mathematics](#-under-the-hood-kinematics--nature-mathematics)
    - [Continuous Newtonian Kinematics & Stride-Velocity Coupling](#1-continuous-newtonian-kinematics--stride-velocity-coupling)
    - [Procedural Mountains & Golden Ratio Peak Scaling](#2-procedural-mountains--golden-ratio-peak-scaling)
@@ -123,10 +123,10 @@ Forgum requires **zero configuration files** to get started. Open your terminal 
 forgum
 
 # 2. Ponder a thought over procedural alpine mountains and walking kinematics:
-forgum think "The terminal is my canvas." --mountain alpine --road trail --effect walk
+forgum think "The terminal is my canvas." --mountain peaks --road dirt --effect walk
 
 # 3. Speak your mind with classic speech borders and custom eyes:
-forgum say -c tux -e '$$' -t 'U' "Hello from the modern terminal!"
+forgum say -c tux --eyes '$$' --tongue 'U' "Hello from the modern terminal!"
 ```
 
 By default, **random thoughts are enabled**. Whenever you invoke `forgum` without explicit text, the engine loads an authentic quote from its pasture fortune library and wraps it inside a thought bubble `( ... )` with `o` connector rings.
@@ -214,9 +214,9 @@ forgum theme rotate --interval 10
 ### 3. Procedural Nature Horizons & Biomes
 
 Forgum generates dynamic natural backdrops using continuous harmonic mathematical synthesis:
-* **Mountains (`--mountain`)**: `smooth`, `jagged`, `peaks`, `alpine`, `dunes`, `plateau`, `mesa`, `volcanic`, `sierra`, `ridge`
-* **Roads & Trails (`--road`)**: `highway`, `trail`, `cobblestone`, `neon`, `dirt`, `gravel`, `railway`, `stream`, `path`, `cyber`, `sand`, `grass`
-* **Biomes (`--env`)**: `pasture`, `sunset`, `cyberpunk`, `matrix`, `vaporwave`, `midnight`, `autumn`, `desert`, `arctic`, `volcano`, `deepsea`
+* **Mountains (`--mountain`)**: `hills`, `peaks`, `volcano`, `iceberg`, `skyline`, `seamount`, `plateau`, `crater`, `gothic`, `castle`, `garden`, `none`
+* **Roads & Trails (`--road`)**: `dirt`, `cobblestone`, `magma`, `ice`, `seabed`, `sidewalk`, `roof`, `grid`, `crypt`, `savanna`, `mud`, `tracks`, `checkerboard`, `none`
+* **Biomes (`--env`)**: `pasture`, `inferno`, `ocean`, `arctic`, `city`, `forest`, `savanna`, `swamp`, `space`, `cyber`, `graveyard`, `jurassic`, `hive`, `throne`, `none`
 
 ### 4. Terminal Viewport Reservation & DECSTBM Split-Scroll
 
@@ -255,7 +255,7 @@ forgum config --tui
 ```
 
 * **Modeless Direct Navigation**: Navigate freely with `h`/`j`/`k`/`l`, `gg`, `G`, `Ctrl+d`, `Ctrl+u`, `gt`, `gT`.
-* **100% Config & Scripting Parity**: Inspect, toggle, or step all 26 engine settings directly.
+* **100% Config & Scripting Parity**: Inspect, toggle, or step all supported engine settings directly (run `forgum config --list` for the full key list).
 * **External Editor Keybinding (`o` / `Ctrl+O`)**: Press `o` to suspend raw mode and open the config file in your preferred editor (`nvim`, `vim`, `nano`, `code`).
 
 ---
@@ -409,7 +409,7 @@ forgum completions check
 
 | Subcommand | Aliases | Parameters / Syntax | Description | Example |
 | :--- | :--- | :--- | :--- | :--- |
-| **`render`** | *(default)* | `[OPTIONS] [TEXT]...` | Renders animated scenes with scenery & kinematics | `forgum render -E walk -c dragon` |
+| **`render`** | *(default)* | `[OPTIONS] [TEXT]...` | Renders animated scenes with scenery & kinematics | `forgum render -e walk -c dragon` |
 | **`think`** | `ponder` | `[OPTIONS] [TEXT]...` | Thought bubble `( ... )` with `o` connector rings | `forgum think "Deep thoughts"` |
 | **`say`** | `speak` | `[OPTIONS] [TEXT]...` | Speech bubble with diagonal `\` stems | `forgum say "Hello World"` |
 | **`fortune`** | `quote` | *(none)* | Prints a random quote from the pasture catalog | `forgum fortune` |
@@ -437,65 +437,71 @@ forgum completions check
 | Flag | Short | Type | Default | Description | Discovery |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `--animal`, `--cow` | `-c` | `String` | `"default"` | Mascot character template from 130+ creatures | `--animal list` |
-| `--effect`, `--animation` | `-E`, `-a`| `String` | `"walk"` | Kinematic motion algorithm (`walk`, `fly`, `float`, `breathe`, `ember`, `glitch`...) | `--effect list` |
-| `--mountain` | *(none)* | `String` | `"smooth"` | Procedural mountain backdrop style | `--mountain list` |
-| `--road` | *(none)* | `String` | `"highway"` | Ground terrain and road surface style | `--road list` |
-| `--env`, `--environment`| *(none)* | `String` | `"pasture"` | Biome preset (sky, lighting, ambient particles) | `--env list` |
-| `--color-mode` | `-C` | `String` | `"truecolor"` | Color depth mode (`truecolor`, `256`, `16`, `mono`) | `--color-mode list` |
-| `--palette` | `-p` | `String` | `"rainbow"` | Color gradient palette for lolcat dispersion | `--palette list` |
-| `--eyes` | `-e` | `String` | `"oo"` | Facial expression eyes override | `--eyes list` |
-| `--tongue` | `-T` | `String` | `"  "` | Facial expression tongue override | `--tongue list` |
-| `--duration` | `-d` | `u64` | `0` (or `3` fg)| Playback duration in seconds (`0` = infinite) | `--duration 5` |
-| `--fps` | `-f` | `u32` | `60` | Target animation frames per second (1–120) | `--fps 30` |
+| `--effect`, `--animation` | `-e`| `String` | `"default"` (= mascot DNA) | Kinematic motion algorithm (`walk`, `fly`, `float`, `breathe`, `ember`, `glitch`...) | `--effect list` |
+| `--mountain` | *(none)* | `String` | Per-mascot archetype | Procedural mountain backdrop style | `--mountain list` |
+| `--road` | *(none)* | `String` | Per-mascot archetype | Ground terrain and road surface style | `--road list` |
+| `--env`, `--environment`| *(none)* | `String` | Per-mascot archetype | Biome preset (sky, lighting, ambient particles) | `--env list` |
+| `--color-mode` | *(none)* | `String` | `"natural"` | Color styling mode (`natural`, `animal`, `rainbow`, `solid`, `none`) | `--color-mode list` |
+| `--palette` | *(none)* | `String` | *(unset)* | Custom hex color gradient palette for lolcat dispersion | `--palette list` |
+| `--eyes` | *(none)* | `String` | `"oo"` | Facial expression eyes override | `--eyes list` |
+| `--tongue` | *(none)* | `String` | `" "` | Facial expression tongue override | `--tongue list` |
+| `--duration` | `-d` | `u64` | `0`| Playback duration in seconds (`0` = infinite in background) | `--duration 5` |
+| `--fps` | *(none)* | `u32` | `30` | Target animation frames per second (1–240) | `--fps 30` |
 | `--text` | *(none)* | `String` | Random Fortune | Explicit speech/thought text | `--text "Hello"` |
 | `--think` | *(none)* | `bool` | `true` (if empty)| Enforces thought bubble `( ... )` formatting | `--think` |
 | `--split-scroll` | *(none)* | `bool` | `false` | Locks top margin via DECSTBM for multitasking | `--split-scroll` |
 | `--background` | `-b` | `bool` | `false` | Renders non-blocking overlay above prompt | `--background` |
-| `--accel` | *(none)* | `String` | `"auto"` | Compute acceleration (`auto`, `dedicated`, `integrated`, `cpu`)| `--accel dedicated`|
+| `--accel` | *(none)* | `String` | `"auto"` | Compute acceleration (`auto`, `dedicated`, `integrated`, `npu`, `cpu`)| `--accel dedicated`|
 | `--aspect` | *(none)* | `String` | `"auto"` | Viewport aspect ratio preset (`21:9`, `16:9`, `16:10`, `4:3`)| `--aspect 16:9` |
+| `--aspect-mode` | *(none)* | `String` | `"auto"` | Aspect ratio adaptation strategy (`preset`, `dynamic`, `auto`)| `--aspect-mode dynamic` |
+| `--render-mode` | *(none)* | `String` | `"ascii"` | Sub-cell rasterization mode (`ascii`, `half-block`, `braille`, `hybrid`; braille/hybrid require `--experimental-blitter`)| `--render-mode half-block` |
+| `--experimental-blitter` | *(none)* | `bool` | `false` | Opt into experimental sub-cell glyph blitters (Braille 2x4, quadrants)| `--experimental-blitter --render-mode braille` |
 
 ### Expressions & Mood Modifiers Table
 
 | Feature | CLI Flag | Value | Mood Expression | Rendering Sample |
 | :--- | :--- | :--- | :--- | :--- |
-| **Eyes** | `-e oo` | `oo` | Attentive / Normal | Open rounded eyes `(oo)` |
-| **Eyes** | `-e $$` | `$$` | Greedy / Cyber | Dollar sign oculars `($$)` |
-| **Eyes** | `-e @@` | `@@` | Hypnotized / Stoned | Spiral concentric eyes `(@@)` |
-| **Eyes** | `-e xx` | `xx` | Knocked Out / Dead | Criss-cross X eyes `(xx)` |
-| **Eyes** | `-e ==` | `==` | Zen / Meditative | Closed horizontal slits `(==)` |
-| **Eyes** | `-e ^^` | `^^` | Happy / Joyful | Cheerful anime upturned eyes `(^^)` |
-| **Eyes** | `-e **` | `**` | Dazed / Starstruck | Sparkling asterisk eyes `(**)` |
-| **Eyes** | `-e ..` | `..` | Sleepy / Subtle | Minimalist dot eyes `(..)` |
-| **Eyes** | `-e 00` | `00` | Robotic / LED | Glowing LED oculars `(00)` |
-| **Tongue**| `-T "U "` | `U ` | Blep / Playful | Classic pink bovine tongue `( U )` |
-| **Tongue**| `-T "V "` | `V ` | Forked / Reptilian | Forked snake/dragon tongue `( V )` |
-| **Tongue**| `-T "w "` | `w ` | Cute / Anime | W-shaped feline muzzle curl `( w )` |
-| **Tongue**| `-T "  "` | `"  "` | Retracted / None | Closed clean muzzle without tongue |
+| **Eyes** | `--eyes oo` | `oo` | Attentive / Normal | Open rounded eyes `(oo)` |
+| **Eyes** | `--eyes $$` | `$$` | Greedy / Cyber | Dollar sign oculars `($$)` |
+| **Eyes** | `--eyes @@` | `@@` | Hypnotized / Stoned | Spiral concentric eyes `(@@)` |
+| **Eyes** | `--eyes xx` | `xx` | Knocked Out / Dead | Criss-cross X eyes `(xx)` |
+| **Eyes** | `--eyes ==` | `==` | Zen / Meditative | Closed horizontal slits `(==)` |
+| **Eyes** | `--eyes ^^` | `^^` | Happy / Joyful | Cheerful anime upturned eyes `(^^)` |
+| **Eyes** | `--eyes **` | `**` | Dazed / Starstruck | Sparkling asterisk eyes `(**)` |
+| **Eyes** | `--eyes ..` | `..` | Sleepy / Subtle | Minimalist dot eyes `(..)` |
+| **Eyes** | `--eyes 00` | `00` | Robotic / LED | Glowing LED oculars `(00)` |
+| **Tongue**| `--tongue "U "` | `U ` | Blep / Playful | Classic pink bovine tongue `( U )` |
+| **Tongue**| `--tongue "V "` | `V ` | Forked / Reptilian | Forked snake/dragon tongue `( V )` |
+| **Tongue**| `--tongue "w "` | `w ` | Cute / Anime | W-shaped feline muzzle curl `( w )` |
+| **Tongue**| `--tongue "  "` | `"  "` | Retracted / None | Closed clean muzzle without tongue |
 
 ### Color Modes & Palettes Table
 
-| Color Mode | Flag | Bit Depth | Escape Sequences | Best For |
+| Color Mode | Flag | Mapping | Escape Sequences | Best For |
 | :--- | :--- | :--- | :--- | :--- |
-| **TrueColor** | `-C truecolor` | 24-bit direct | `\x1b[38;2;R;G;Bm` | Windows Terminal, Ghostty, WezTerm, Alacritty, Kitty |
-| **256-Color** | `-C 256` | 8-bit indexed | `\x1b[38;5;Nm` | xterm-256color, tmux internal windows, macOS Terminal.app |
-| **16-Color** | `-C 16` | 4-bit standard | `\x1b[30m` – `\x1b[37m` | Linux VT consoles (`/dev/tty1`), legacy SSH terminals |
-| **Monochrome** | `-C mono` | 1-bit text | None (pure ASCII) | Braille displays, screen readers, automated pipelines |
+| **Natural** | `--color-mode natural` | Authentic biological coat palette per creature (aliases: `animal_natural`, `animal`, `default`) | TrueColor when supported | Default for all mascots on modern terminals |
+| **Rainbow** | `--color-mode rainbow` | OKLCH chromatic wave (alias: `lolcat`) | TrueColor when supported | Windows Terminal, Ghostty, WezTerm, Alacritty, Kitty |
+| **Solid** | `--color-mode solid` | Single uniform highlight color | TrueColor when supported | High-contrast focused output |
+| **None** | `--color-mode none` | Terminal default foreground/background (monochrome) | None (pure ASCII) | Braille displays, screen readers, automated pipelines |
+| **Custom** | `--palette "#ff007f,#00f0ff"` | Custom comma-separated hex gradient | TrueColor when supported | Branded/custom color schemes |
 
-### Unified 17-Key Configuration Schema
+### Core Configuration Schema
+
+> The full supported key list (40 keys) is available via `forgum config --list`; the 17 core keys below cover everyday use.
 
 | Config Key | Data Type | Default | CLI Mapping | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `cow` | `String` | `"default"` | `--animal`, `-c` | Selected mascot character template |
-| `effect` | `String` | `"walk"` | `--effect`, `-E` | Primary animation algorithm |
-| `mountain` | `String` | `"smooth"` | `--mountain` | Procedural mountain style |
-| `road` | `String` | `"highway"` | `--road` | Terrain and road rendering style |
-| `environment` | `String` | `"pasture"` | `--env` | Biome, sky gradient, and atmospheric particles |
-| `color_mode` | `String` | `"truecolor"` | `--color-mode`, `-C` | Color depth rendering mode |
-| `palette` | `String` | `"rainbow"` | `--palette`, `-p` | Color gradient palette for lolcat cycle |
-| `eyes` | `String` | `"oo"` | `--eyes`, `-e` | Facial expression eye characters |
-| `tongue` | `String` | `"  "` | `--tongue`, `-T` | Facial expression tongue characters |
-| `fps` | `u32` | `60` | `--fps`, `-f` | Frame rate (1–120 FPS) |
-| `duration` | `u64` | `0` (or `3` fg) | `--duration`, `-d` | Playback duration in seconds (`0` = infinite) |
+| `effect` | `String` | `"default"` (= mascot DNA) | `--effect`, `-e` | Primary animation algorithm |
+| `mountain` | `String` | Per-mascot archetype | `--mountain` | Procedural mountain style |
+| `road` | `String` | Per-mascot archetype | `--road` | Terrain and road rendering style |
+| `environment` | `String` | Per-mascot archetype | `--env` | Biome, sky gradient, and atmospheric particles |
+| `color_mode` | `String` | `"natural"` | `--color-mode` | Color styling mode |
+| `palette` | `String` | *(unset)* | `--palette` | Custom hex color gradient palette for lolcat cycle |
+| `eyes` | `String` | `"oo"` | `--eyes` | Facial expression eye characters |
+| `tongue` | `String` | `" "` | `--tongue` | Facial expression tongue characters |
+| `fps` | `u32` | `30` | `--fps` | Frame rate (1–240 FPS) |
+| `duration` | `u64` | `0` | `--duration`, `-d` | Playback duration in seconds (`0` = infinite in background) |
 | `thought_interval`| `u64` | `60` | `--thought-interval` | Rotation interval for random fortune cookies |
 | `split_scroll` | `bool` | `false` | `--split-scroll` | Restrict scrolling region via DECSTBM |
 | `background` | `bool` | `false` | `--background`, `-b` | Render in non-blocking background overlay |

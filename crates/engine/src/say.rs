@@ -13,7 +13,7 @@ pub fn execute_say_cmd(cmd: &[String]) -> String {
     if cmd.len() == 1 {
         let first = cmd[0].trim();
         if first.starts_with("forgum ") || first.starts_with("Forgum ") {
-            return first.to_string();
+            return crate::sanitize::terminal_text(first);
         }
     }
 
@@ -47,7 +47,7 @@ pub fn execute_say_cmd(cmd: &[String]) -> String {
         .unwrap_or_else(|_| cmd.join(" "));
 
     let text = output.trim();
-    let sanitized = forgum_platform::strip_ansi_and_controls(text);
+    let sanitized = crate::sanitize::terminal_text(text);
     if sanitized.is_empty() {
         "No output.".to_string()
     } else {
@@ -71,6 +71,9 @@ pub fn run_say_with_image(cmd: &[String], image_path: &std::path::Path) -> Resul
 }
 
 pub fn wrap_text(text: &str, max_width: usize) -> Vec<String> {
+    // S-3: public wrap helper — sanitize before emitting raw lines.
+    let clean_text = crate::sanitize::terminal_text(text);
+    let text = clean_text.as_str();
     if max_width == 0 {
         return text.lines().map(|l| l.to_string()).collect();
     }
@@ -104,6 +107,13 @@ pub fn wrap_text(text: &str, max_width: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn execute_say_cmd_neutralizes_osc52() {
+        use crate::sanitize::test_helpers::{assert_no_terminal_injection, OSC52_FIXTURE};
+        let out = execute_say_cmd(&[format!("forgum hi{OSC52_FIXTURE}")]);
+        assert_no_terminal_injection(&out);
+    }
 
     #[test]
     fn wrap_text_short_lines() {

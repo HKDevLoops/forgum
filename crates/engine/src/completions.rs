@@ -104,7 +104,7 @@ fn format_install_message(
         out.push_str(&format!(
             "  \x1b[36m•\x1b[0m Script ({}): {}\n",
             status,
-            sp.display()
+            crate::sanitize::terminal_text_single_line(&sp.display().to_string())
         ));
     }
 
@@ -117,9 +117,14 @@ fn format_install_message(
         out.push_str(&format!(
             "  \x1b[36m•\x1b[0m Profile ({}): {}\n",
             status,
-            rc.display()
+            crate::sanitize::terminal_text_single_line(&rc.display().to_string())
         ));
-        out.push_str(&format!("\n\x1b[90mTo activate immediately in your current session:\x1b[0m\n  \x1b[1msource {}\x1b[0m\n", rc.display()));
+        // S-1: this line is meant to be pasted into a shell, so the path
+        // is neutralized (single-line) AND single-quoted — an embedded
+        // newline/`;`/`$()` must not execute as separate commands.
+        let rc_clean = crate::sanitize::terminal_text_single_line(&rc.display().to_string());
+        let rc_quoted = format!("'{}'", rc_clean.replace('\'', "'\\''"));
+        out.push_str(&format!("\n\x1b[90mTo activate immediately in your current session:\x1b[0m\n  \x1b[1msource {}\x1b[0m\n", rc_quoted));
     } else if shell == Shell::Carapace {
         out.push_str("  \x1b[36m•\x1b[0m Carapace spec registered. Completions will appear across all Carapace-managed shells.\n");
     }
@@ -3276,7 +3281,15 @@ pub const SPLIT_MODE_CHOICES: &[ChoiceMeta] = &[
     },
     ChoiceMeta {
         value: "seamless",
-        description: "Seamless virtual split margin reservation",
+        description: "Seamless virtual split margin reservation (alias of decstbm)",
+    },
+    ChoiceMeta {
+        value: "bounded",
+        description: "DECSTBM margins bounded to mascot width plus padding",
+    },
+    ChoiceMeta {
+        value: "disabled",
+        description: "Disable split rendering entirely (foreground only)",
     },
     ChoiceMeta {
         value: "auto",
@@ -4488,9 +4501,14 @@ pub fn format_invalid_value_error(
     closest: Option<&str>,
     valid_choices: &[(&str, &str)],
 ) -> String {
+    let flag_name = crate::sanitize::terminal_text_single_line(flag_name);
+    let invalid_val = crate::sanitize::terminal_text_single_line(invalid_val);
     let mut out = format!("❌ Error: Invalid value '{invalid_val}' for flag '{flag_name}'.");
     if let Some(c) = closest {
-        out.push_str(&format!("\n💡 Did you mean '{c}'?"));
+        out.push_str(&format!(
+            "\n💡 Did you mean '{}'?",
+            crate::sanitize::terminal_text_single_line(c)
+        ));
     }
     out.push_str(&format!("\n\nValid values for '{flag_name}':"));
     for (val, desc) in valid_choices {
@@ -4505,6 +4523,7 @@ pub fn format_unknown_subcommand_error(
     closest: Option<&str>,
     available_subcommands: &[(&str, &str)],
 ) -> String {
+    let invalid_sub = crate::sanitize::terminal_text_single_line(invalid_sub);
     let mut out = format!("❌ Error: Unrecognized subcommand '{invalid_sub}'.");
     if let Some(c) = closest {
         out.push_str(&format!("\n💡 Did you mean '{c}'?"));
@@ -4523,6 +4542,8 @@ pub fn format_unknown_subcommand_flag_error(
     closest: Option<&str>,
     valid_flags: &[(&str, &str)],
 ) -> String {
+    let subcmd = crate::sanitize::terminal_text_single_line(subcmd);
+    let invalid_flag = crate::sanitize::terminal_text_single_line(invalid_flag);
     let mut out = format!("❌ Error: Unknown flag '{invalid_flag}' for subcommand '{subcmd}'.");
     if let Some(c) = closest {
         out.push_str(&format!("\n💡 Did you mean '{c}'?"));
@@ -4540,6 +4561,7 @@ pub fn format_unknown_root_flag_error(
     closest: Option<&str>,
     valid_flags: &[(&str, &str)],
 ) -> String {
+    let invalid_flag = crate::sanitize::terminal_text_single_line(invalid_flag);
     let mut out = format!("❌ Error: Unknown flag '{invalid_flag}'.");
     if let Some(c) = closest {
         out.push_str(&format!("\n💡 Did you mean '{c}'?"));
@@ -4611,6 +4633,8 @@ pub fn format_unknown_config_key_error(
     closest: Option<&str>,
     available_keys: &[(&str, &str)],
 ) -> String {
+    // S-5: the raw key is user input — sanitize before echoing it back.
+    let invalid_key = crate::sanitize::terminal_text_single_line(invalid_key);
     let mut out = format!("❌ Error: Unknown configuration key '{invalid_key}'.");
     if let Some(c) = closest {
         out.push_str(&format!("\n💡 Did you mean '{c}'?"));
@@ -4629,6 +4653,8 @@ pub fn format_invalid_config_value_error(
     closest: Option<&str>,
     valid_choices: &[(&str, &str)],
 ) -> String {
+    let key = crate::sanitize::terminal_text_single_line(key);
+    let invalid_val = crate::sanitize::terminal_text_single_line(invalid_val);
     let mut out = format!("❌ Error: Invalid value '{invalid_val}' for configuration key '{key}'.");
     if let Some(c) = closest {
         out.push_str(&format!("\n💡 Did you mean '{c}'?"));
@@ -5120,6 +5146,17 @@ pub fn handle_complete_context_cli(args: &[String]) {
 #[cfg(test)]
 mod lsp_completion_tests {
     use super::*;
+
+    #[test]
+    fn format_install_message_neutralizes_osc52_in_paths() {
+        use crate::sanitize::test_helpers::{assert_no_osc52_payload, OSC52_FIXTURE};
+        let poisoned = format!("rc{OSC52_FIXTURE}");
+        let path = std::path::Path::new(&poisoned);
+        let msg = format_install_message(Shell::Bash, Some(path), Some(path), true, true);
+        // The message legitimately contains CSI styling, so only the OSC 52
+        // payload and BEL must be absent.
+        assert_no_osc52_payload(&msg);
+    }
 
     #[test]
     fn test_complete_context_root_subcommands_and_flags() {

@@ -69,24 +69,29 @@ impl HealthReport {
     /// Format the health report into a styled Neovim-style ANSI terminal output.
     #[must_use]
     pub fn format_ansi(&self) -> String {
+        // S-2: titles/details embed paths and externally-derived strings
+        // (update versions, config fields, shadow paths) — neutralize
+        // every interpolated field at this single terminal sink.
+        let sl = crate::sanitize::terminal_text_single_line;
         let mut out = String::new();
 
         out.push_str("\n\x1b[1;35m==============================================================================\x1b[0m\n");
         out.push_str(&format!(
             "\x1b[1mforgum checkhealth\x1b[0m — Engine v{} ({})\n",
-            self.version, self.timestamp
+            sl(&self.version),
+            sl(&self.timestamp)
         ));
         out.push_str("\x1b[1;35m==============================================================================\x1b[0m\n");
 
         for section in &self.sections {
-            out.push_str(&format!("\n\x1b[1;34m## {}\x1b[0m\n", section.name));
+            out.push_str(&format!("\n\x1b[1;34m## {}\x1b[0m\n", sl(&section.name)));
             for item in &section.items {
-                out.push_str(&format!("  {} {}\n", item.status.badge(), item.title));
+                out.push_str(&format!("  {} {}\n", item.status.badge(), sl(&item.title)));
                 for d in &item.details {
-                    out.push_str(&format!("    \x1b[90m•\x1b[0m {}\n", d));
+                    out.push_str(&format!("    \x1b[90m•\x1b[0m {}\n", sl(d)));
                 }
                 if let Some(sug) = &item.suggestion {
-                    out.push_str(&format!("    \x1b[1;33m- SUGGESTION:\x1b[0m {}\n", sug));
+                    out.push_str(&format!("    \x1b[1;33m- SUGGESTION:\x1b[0m {}\n", sl(sug)));
                 }
             }
         }
@@ -383,6 +388,9 @@ pub fn run_health_check(explicit_config: Option<&Path>) -> HealthReport {
     let term_name = std::env::var("TERM_PROGRAM")
         .or_else(|_| std::env::var("TERM"))
         .unwrap_or_else(|_| "unknown".into());
+    // CWE-150: TERM_PROGRAM/TERM are attacker-influenced environment values and
+    // are echoed into the health report, so neutralize them before display.
+    let term_name = crate::sanitize::terminal_text(&term_name);
 
     term_items.push(HealthItem {
         status: if caps.is_tty {
@@ -557,6 +565,8 @@ pub fn run_health_check(explicit_config: Option<&Path>) -> HealthReport {
     let detected_shell = std::env::var("SHELL")
         .or_else(|_| std::env::var("PSModulePath").map(|_| "pwsh".to_string()))
         .unwrap_or_else(|_| "powershell".to_string());
+    // CWE-150: SHELL is attacker-influenced; sanitize before it can reach a sink.
+    let detected_shell = crate::sanitize::terminal_text(&detected_shell);
 
     let shell_kind = if detected_shell.contains("pwsh") || detected_shell.contains("PowerShell") {
         Shell::Pwsh

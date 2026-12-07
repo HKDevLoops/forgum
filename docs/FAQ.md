@@ -7,7 +7,7 @@ Welcome to the **Forgum FAQ**. Here you'll find answers to the most common quest
 ## 🐮 General & Philosophy
 
 ### Q: What is Forgum?
-**A:** Forgum is a modern, cross-platform terminal animation engine and cowsay/fortune/lolcat successor written in pure Rust. It renders living, breathing, color-graded ANSI creatures above or beside your prompt at up to 60 FPS with microsecond latency.
+**A:** Forgum is a modern, cross-platform terminal animation engine and cowsay/fortune/lolcat successor written in pure Rust. It renders living, breathing, color-graded ANSI creatures above or beside your prompt at up to 240 FPS with microsecond latency.
 
 ### Q: Why does my cow blink and breathe even when the effect is `"static"`?
 **A:** Because in Forgum, even "static" cows are alive! Phase 8.1 keep-alive micro-animations introduce a subtle 1px vertical thoracic oscillation (~0.15 Hz) and an occasional eye-blink (~every 4.5s) to make your terminal feel alive without consuming CPU.
@@ -45,18 +45,19 @@ forgum config --migrate toml    # or yaml / json
 ```bash
 forgum config --tui
 ```
-This launches an interactive terminal interface where you can browse options, cycle through 109+ cows, preview color palettes, and save your settings.
+This launches an interactive terminal interface where you can browse options, cycle through 132 cows, preview color palettes, and save your settings.
 
 ---
 
 ## 🐚 Shell Hooks & Attachment Modes
 
-### Q: What are the 4 shell attachment modes?
+### Q: What are the 5 shell attachment modes?
 **A:**
-1. **Banner Burst (`banner`):** Renders a quick, non-blocking splash of your chosen creature right above the prompt upon opening a terminal or running a command.
-2. **Split-Scroll Margin (`split` / DECSTBM):** Pins the cow in a dedicated top or bottom viewport margin while your shell scrolls underneath smoothly.
-3. **PSReadLine Reactive Overlay (`overlay`):** Uses an idle timer to gracefully fade the cow in when you pause typing, and immediately yields the screen when you type.
-4. **Manual CLI (`manual`):** Only displays when explicitly called via `forgum`, `forgum say`, `forgum fortune`, or `forgum timer`.
+1. **Startup (`startup`):** Fastfetch-style static banner on shell launch, with zero recurring prompt latency.
+2. **Prompt (`prompt`):** Interactive prompt hook updating after each command prompt.
+3. **Clear (`clear`):** Single startup banner plus re-rendering exclusively after `clear`/`cls` commands (never on ordinary prompts).
+4. **Split (`split` / DECSTBM):** Hardware DECSTBM top-margin reservation while your shell scrolls underneath smoothly.
+5. **Pane (`pane`):** Dedicated multiplexer split pane or background daemon rendering.
 
 ### Q: How do I hook Forgum into my shell?
 **A:**
@@ -94,7 +95,7 @@ This inspects:
 - **System:** OS, architecture, PID, binary paths.
 - **Config:** Syntax validation, file exclusivity, permissions.
 - **Terminal:** Viewport size, TTY, TrueColor (24-bit RGB), DEC Mode 2026 Sync Update support, Sixel/Kitty graphics, and tmux/Zellij multiplexers.
-- **Assets:** 109+ cow files and 10 dynamic DNA animation profiles.
+- **Assets:** 132 cow files and 132 dynamic DNA animation profiles.
 - **Shell Hooks:** Active shell detection and profile integration snippets.
 - **Daemon Herd:** Running background daemons and dead-daemon sweep status.
 - **Structured Logs:** Text and JSONL log file accessibility and sizes.
@@ -123,16 +124,16 @@ forgum logs --level warn
 # Follow logs in real-time
 forgum logs -f
 ```
-Logs are stored in `~/.config/forgum/logs/` (or OS state directory) as human-readable `forgum.log` and machine-parseable `forgum.jsonl`.
+Logs are stored in `%USERPROFILE%\.config\forgum\logs\` on Windows, or `$XDG_STATE_HOME/forgum` / `~/.local/state/forgum` on Linux/macOS, as human-readable `forgum.log` and machine-parseable `forgum.jsonl`.
 
 ---
 
 ## 🎨 Cows, DNA & Effects
 
 ### Q: How many creatures are available?
-**A:** Over 109 creatures are embedded directly into the binary (including `default`, `tux`, `dragon`, `dolphin`, `koala`, `nyan`, `daemon`, `stegosaurus`, and many more). You can list them with:
+**A:** 132 creatures are embedded directly into the binary (including `default`, `tux`, `dragon`, `dolphin`, `koala`, `nyan`, `daemon`, `stegosaurus`, and many more). You can list them with:
 ```bash
-forgum herd list
+forgum list animals
 ```
 
 ### Q: How do I add my own custom cow?

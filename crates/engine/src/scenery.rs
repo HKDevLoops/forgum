@@ -986,11 +986,68 @@ pub fn render_mountain_with_tod(
     time: f32,
     tod: TimeOfDay,
 ) {
+    render_mountain_with_tod_and_aspect(fb, style, mountain_base_y, width, time, tod, None);
+}
+
+/// Parse an aspect preset name (`21:9`, `16:9`, `16:10`, `4:3`, `1:1`,
+/// `narrow`, plus friendly aliases) into its format. `None` for `auto`/
+/// unknown values (caller falls back to terminal-derived format).
+#[must_use]
+pub fn aspect_format_from_preset(name: &str) -> Option<AspectRatioFormat> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "21:9" | "ultrawide" | "ultra-wide" | "ultra_wide" => {
+            Some(AspectRatioFormat::UltraWide21x9)
+        }
+        "16:9" | "widescreen" => Some(AspectRatioFormat::Widescreen16x9),
+        "16:10" => Some(AspectRatioFormat::Tall16x10),
+        "4:3" | "standard" => Some(AspectRatioFormat::Standard4x3),
+        "1:1" | "square" => Some(AspectRatioFormat::Square1x1),
+        "narrow" | "vertical" => Some(AspectRatioFormat::NarrowVertical),
+        _ => None,
+    }
+}
+
+/// Resolve the effective aspect format for scenery math from config.
+/// `aspect_mode = "preset"` locks the *mountain* geometry to the
+/// configured `aspect` preset regardless of terminal size (R-8: trees,
+/// road and water still derive their layout from live framebuffer
+/// dimensions — the preset does not yet thread into those layers);
+/// `dynamic`/`auto` (and any unknown combination) derive the format
+/// from live terminal dimensions, so resizes keep adapting (the
+/// historical behavior).
+#[must_use]
+pub fn resolve_aspect_format(
+    aspect: Option<&str>,
+    aspect_mode: Option<&str>,
+    cols: u16,
+    rows: u16,
+) -> AspectRatioFormat {
+    let preset_locked = aspect_mode
+        .map(|m| m.trim().eq_ignore_ascii_case("preset"))
+        .unwrap_or(false);
+    if preset_locked {
+        if let Some(fmt) = aspect.and_then(aspect_format_from_preset) {
+            return fmt;
+        }
+    }
+    AspectRatioFormat::from_dimensions(cols, rows)
+}
+
+pub fn render_mountain_with_tod_and_aspect(
+    fb: &mut FrameBuffer,
+    style: MountainStyle,
+    mountain_base_y: usize,
+    width: usize,
+    time: f32,
+    tod: TimeOfDay,
+    aspect_override: Option<AspectRatioFormat>,
+) {
     if style == MountainStyle::None || fb.height < 2 || width == 0 || mountain_base_y == 0 {
         return;
     }
 
-    let aspect = AspectRatioFormat::from_dimensions(fb.width as u16, fb.height as u16);
+    let aspect = aspect_override
+        .unwrap_or_else(|| AspectRatioFormat::from_dimensions(fb.width as u16, fb.height as u16));
 
     let fg = match style {
         MountainStyle::Hills => Color::rgb(28, 68, 32),
@@ -4322,6 +4379,44 @@ pub fn render_scenery_full_with_tod_and_season(
     time_of_day: Option<TimeOfDay>,
     season: Option<Season>,
 ) {
+    render_scenery_full_with_tod_and_season_and_aspect(
+        fb,
+        mountain,
+        road,
+        env,
+        road_y,
+        time,
+        animal_name,
+        animal_height,
+        base_anim,
+        time_of_day,
+        season,
+        None,
+    );
+}
+
+/// Composite full scenery with an explicit aspect-format override
+/// (resolved from `aspect`/`aspect_mode` config; `None` derives the
+/// format from live framebuffer dimensions).
+///
+/// R-8: `aspect` currently applies to the mountain layer only; trees,
+/// ground cover, environment/water and road derive aspect from the
+/// live framebuffer dimensions.
+#[allow(clippy::too_many_arguments)]
+pub fn render_scenery_full_with_tod_and_season_and_aspect(
+    fb: &mut FrameBuffer,
+    mountain: MountainStyle,
+    road: RoadStyle,
+    env: EnvironmentStyle,
+    road_y: usize,
+    time: f32,
+    animal_name: Option<&str>,
+    animal_height: Option<usize>,
+    base_anim: Option<BaseAnim>,
+    time_of_day: Option<TimeOfDay>,
+    season: Option<Season>,
+    aspect: Option<AspectRatioFormat>,
+) {
     let w = fb.width;
     let h = fb.height;
     if w == 0 || h == 0 {
@@ -4331,7 +4426,7 @@ pub fn render_scenery_full_with_tod_and_season(
     let tod = time_of_day.unwrap_or_default().resolve();
     let current_season = season.unwrap_or_default().resolve();
     let mountain_base_y = road_y.saturating_sub(1);
-    render_mountain_with_tod(fb, mountain, mountain_base_y, w, time, tod);
+    render_mountain_with_tod_and_aspect(fb, mountain, mountain_base_y, w, time, tod, aspect);
     render_trees_with_animal_and_tod_and_season(
         fb,
         mountain,
@@ -4377,6 +4472,7 @@ pub struct SceneryCacheKey {
     pub road_y: usize,
     pub tod: TimeOfDay,
     pub season: Season,
+    pub aspect: AspectRatioFormat,
     pub animal_height: usize,
     pub time_bucket: u32,
 }
@@ -4419,6 +4515,42 @@ impl SceneryCache {
         time_of_day: Option<TimeOfDay>,
         season: Option<Season>,
     ) {
+        self.get_or_render_with_aspect(
+            fb,
+            mountain,
+            road,
+            env,
+            road_y,
+            time,
+            animal_name,
+            animal_height,
+            base_anim,
+            time_of_day,
+            season,
+            None,
+        );
+    }
+
+    /// Like [`get_or_render`](Self::get_or_render) with an explicit aspect
+    /// format (from `aspect`/`aspect_mode` config). The format is part of
+    /// the cache key, so switching presets re-renders instead of serving
+    /// stale scenery.
+    #[allow(clippy::too_many_arguments)]
+    pub fn get_or_render_with_aspect(
+        &mut self,
+        fb: &mut FrameBuffer,
+        mountain: MountainStyle,
+        road: RoadStyle,
+        env: EnvironmentStyle,
+        road_y: usize,
+        time: f32,
+        animal_name: Option<&str>,
+        animal_height: Option<usize>,
+        base_anim: Option<BaseAnim>,
+        time_of_day: Option<TimeOfDay>,
+        season: Option<Season>,
+        aspect: Option<AspectRatioFormat>,
+    ) {
         let w = fb.width;
         let h = fb.height;
         if w == 0 || h == 0 {
@@ -4428,6 +4560,8 @@ impl SceneryCache {
         let tod = time_of_day.unwrap_or_default().resolve();
         let cur_season = season.unwrap_or_default().resolve();
         let anim_h = animal_height.unwrap_or(12);
+        let aspect_fmt =
+            aspect.unwrap_or_else(|| AspectRatioFormat::from_dimensions(w as u16, h as u16));
 
         // Quantize time into sub-millisecond buckets so elements drift continuously
         // and smoothly up to 240Hz liquid refresh rate.
@@ -4442,6 +4576,7 @@ impl SceneryCache {
             road_y,
             tod,
             season: cur_season,
+            aspect: aspect_fmt,
             animal_height: anim_h,
             time_bucket,
         };
@@ -4460,7 +4595,7 @@ impl SceneryCache {
         }
 
         // Cache miss: render freshly
-        render_scenery_full_with_tod_and_season(
+        render_scenery_full_with_tod_and_season_and_aspect(
             fb,
             mountain,
             road,
@@ -4472,6 +4607,7 @@ impl SceneryCache {
             base_anim,
             Some(tod),
             Some(cur_season),
+            Some(aspect_fmt),
         );
 
         // Snapshot generated scenery cells
@@ -4934,6 +5070,72 @@ mod tests {
         assert_eq!(m, MountainStyle::Hills);
         assert_eq!(r, RoadStyle::Dirt);
         assert_eq!(e, EnvironmentStyle::Pasture);
+    }
+
+    #[test]
+    fn aspect_preset_resolution_and_render_effect() {
+        // 210x40 is ultra-wide by dimensions; preset mode locks to the
+        // configured format, dynamic/auto derive from dimensions.
+        assert_eq!(
+            resolve_aspect_format(Some("4:3"), Some("preset"), 210, 40),
+            AspectRatioFormat::Standard4x3
+        );
+        assert_eq!(
+            resolve_aspect_format(Some("4:3"), Some("dynamic"), 210, 40),
+            AspectRatioFormat::UltraWide21x9
+        );
+        assert_eq!(
+            resolve_aspect_format(Some("4:3"), Some("auto"), 210, 40),
+            AspectRatioFormat::UltraWide21x9
+        );
+        assert_eq!(
+            resolve_aspect_format(None, Some("preset"), 210, 40),
+            AspectRatioFormat::UltraWide21x9
+        );
+        assert_eq!(
+            resolve_aspect_format(Some("bogus"), Some("preset"), 210, 40),
+            AspectRatioFormat::UltraWide21x9
+        );
+        assert_eq!(
+            aspect_format_from_preset("21:9"),
+            Some(AspectRatioFormat::UltraWide21x9)
+        );
+        assert_eq!(aspect_format_from_preset("auto"), None);
+
+        // Render-level effect: same viewport, different aspect formats
+        // produce different mountain geometry.
+        let mut fb_wide = FrameBuffer::new(120, 40);
+        render_mountain_with_tod_and_aspect(
+            &mut fb_wide,
+            MountainStyle::Peaks,
+            35,
+            120,
+            0.0,
+            TimeOfDay::Auto,
+            Some(AspectRatioFormat::UltraWide21x9),
+        );
+        let mut fb_square = FrameBuffer::new(120, 40);
+        render_mountain_with_tod_and_aspect(
+            &mut fb_square,
+            MountainStyle::Peaks,
+            35,
+            120,
+            0.0,
+            TimeOfDay::Auto,
+            Some(AspectRatioFormat::Square1x1),
+        );
+        let mut differs = false;
+        for y in 0..40 {
+            for x in 0..120 {
+                if fb_wide.get_back(x, y).ch != fb_square.get_back(x, y).ch {
+                    differs = true;
+                }
+            }
+        }
+        assert!(
+            differs,
+            "aspect preset must change rendered mountain geometry"
+        );
     }
 
     #[test]

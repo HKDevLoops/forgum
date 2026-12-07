@@ -17,7 +17,7 @@ pub fn read_config_file(path: &Path) -> Result<SceneConfig, PlatformError> {
         .and_then(|ext| ext.to_str())
         .and_then(ConfigFormat::from_extension);
 
-    let cfg = match format {
+    let mut cfg = match format {
         Some(fmt) => {
             SceneConfig::parse_with_format(&text, fmt).map_err(|e| PlatformError::ConfigParse {
                 path: path.to_path_buf(),
@@ -36,7 +36,86 @@ pub fn read_config_file(path: &Path) -> Result<SceneConfig, PlatformError> {
         }
     };
 
+    sanitize_config_strings(&mut cfg);
     Ok(cfg)
+}
+
+/// Route every externally-controlled string field of a parsed config through
+/// the single CWE-150 sanitization boundary. This covers `config.toml/json`,
+/// `--file` overlays, stdin scenes, and values written by the TUI, so no later
+/// sink can receive an escape sequence from configuration.
+pub fn sanitize_config_strings(cfg: &mut SceneConfig) {
+    // S-1: only `text` (speech-bubble content) is multi-line; every
+    // other field is a single-line name/enum/path/keybinding sink.
+    let sl = crate::sanitize::terminal_text_single_line;
+    cfg.cow = sl(&cfg.cow);
+    cfg.text = crate::sanitize::terminal_text(&cfg.text);
+    cfg.effect = sl(&cfg.effect);
+    cfg.eyes = sl(&cfg.eyes);
+    cfg.tongue = sl(&cfg.tongue);
+    cfg.default_shell = sl(&cfg.default_shell);
+    cfg.color_mode = sl(&cfg.color_mode);
+    cfg.shell_attach_mode = sl(&cfg.shell_attach_mode);
+
+    for value in [
+        &mut cfg.environment,
+        &mut cfg.road,
+        &mut cfg.mountain,
+        &mut cfg.palette,
+        &mut cfg.time_of_day,
+        &mut cfg.season,
+        &mut cfg.animation,
+        &mut cfg.animation_type,
+        &mut cfg.image,
+        &mut cfg.split_mode,
+        &mut cfg.editor,
+        &mut cfg.contrast_mode,
+        &mut cfg.colorblind_mode,
+        &mut cfg.accel_mode,
+        &mut cfg.aspect,
+        &mut cfg.aspect_mode,
+        &mut cfg.update_method,
+        &mut cfg.render_mode,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        *value = sl(value);
+    }
+
+    if let Some(keys) = cfg.keybindings.as_mut() {
+        for value in [
+            &mut keys.quit,
+            &mut keys.save_and_quit,
+            &mut keys.search,
+            &mut keys.help,
+            &mut keys.jump_top,
+            &mut keys.jump_bottom,
+            &mut keys.next_tab,
+            &mut keys.prev_tab,
+            &mut keys.scroll_down,
+            &mut keys.scroll_up,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *value = sl(value);
+        }
+    }
+
+    if let Some(random) = cfg.random.as_mut() {
+        match random {
+            forgum_platform::protocol::RandomSetting::String(s) => {
+                *s = sl(s);
+            }
+            forgum_platform::protocol::RandomSetting::List(items) => {
+                for item in items.iter_mut() {
+                    *item = sl(item);
+                }
+            }
+            forgum_platform::protocol::RandomSetting::Bool(_) => {}
+        }
+    }
 }
 
 /// Write a SceneConfig to disk in the specified format.
@@ -120,7 +199,8 @@ pub fn migrate_config_format(
 /// `--config` JSON should explicitly set `"duration": N` for any non-zero
 /// duration; otherwise the default (0) will silently override.
 pub fn merge(base: SceneConfig, overlay: SceneConfig) -> SceneConfig {
-    SceneConfig {
+    // S-2: merged output must be sanitized regardless of producer.
+    let mut merged = SceneConfig {
         cow: if overlay.cow.is_empty() {
             base.cow
         } else {
@@ -216,7 +296,9 @@ pub fn merge(base: SceneConfig, overlay: SceneConfig) -> SceneConfig {
         } else {
             base.anisotropic_filtering
         },
-    }
+    };
+    sanitize_config_strings(&mut merged);
+    merged
 }
 
 /// Get list of all supported configuration keys (key, description).
@@ -226,6 +308,11 @@ pub fn supported_config_keys() -> Vec<(&'static str, &'static str)> {
 
 /// Retrieve the formatted string value of a configuration key from SceneConfig.
 pub fn get_config_value(config: &SceneConfig, key: &str) -> Result<String, String> {
+    // S-2: sanitize a copy so the returned value is safe even when the
+    // caller's config was never passed through a sanitizing entry point.
+    let mut clean = config.clone();
+    sanitize_config_strings(&mut clean);
+    let config = &clean;
     let clean = key.trim().to_lowercase().replace('_', "-");
     match clean.as_str() {
         "cow" | "animal" => Ok(config.cow.clone()),
@@ -318,7 +405,10 @@ pub fn get_config_value(config: &SceneConfig, key: &str) -> Result<String, Strin
 /// Set a configuration value in SceneConfig with strict LSP validation, closest fuzzy matching, and choice listing.
 pub fn set_config_value(config: &mut SceneConfig, key: &str, value: &str) -> Result<(), String> {
     let clean_key = key.trim().to_lowercase().replace('_', "-");
-    let val_trimmed = value.trim();
+    // S-1/S-5: values land in single-line status/error sinks and mostly
+    // single-token enum fields — neutralize newlines too.
+    let sanitized_value = crate::sanitize::terminal_text_single_line(value.trim());
+    let val_trimmed = sanitized_value.as_str();
 
     let validate_choice =
         |target_key: &str, choices: &[(&str, &str)], v: &str| -> Result<(), String> {
@@ -574,6 +664,12 @@ pub fn set_config_value(config: &mut SceneConfig, key: &str, value: &str) -> Res
         "split-mode" => {
             if val_trimmed == "none" || val_trimmed == "auto" || val_trimmed.is_empty() {
                 config.split_mode = None;
+            } else if let Some(canon) = crate::split_scroll::canonical_split_mode(val_trimmed) {
+                config.split_mode = if canon == "auto" {
+                    None
+                } else {
+                    Some(canon.to_string())
+                };
             } else {
                 let valid =
                     crate::completions::choices_for_config_key("split-mode").unwrap_or_default();
@@ -920,6 +1016,85 @@ pub fn validate_config(config: &SceneConfig) -> Result<(), Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_config_value_neutralizes_osc52_in_text_and_editor() {
+        use crate::sanitize::test_helpers::{assert_no_terminal_injection, poisoned};
+        let mut cfg = SceneConfig::default();
+        set_config_value(&mut cfg, "text", &poisoned("hi")).unwrap();
+        assert_no_terminal_injection(&cfg.text);
+        set_config_value(&mut cfg, "editor", &poisoned("nvim")).unwrap();
+        assert_no_terminal_injection(cfg.editor.as_deref().unwrap());
+    }
+
+    #[test]
+    fn sanitize_config_strings_neutralizes_osc52_in_every_field() {
+        use crate::sanitize::test_helpers::{assert_no_terminal_injection, OSC52_FIXTURE};
+        let mut cfg = SceneConfig {
+            cow: format!("cow{OSC52_FIXTURE}"),
+            text: format!("text{OSC52_FIXTURE}"),
+            effect: format!("effect{OSC52_FIXTURE}"),
+            eyes: format!("eyes{OSC52_FIXTURE}"),
+            tongue: format!("tongue{OSC52_FIXTURE}"),
+            default_shell: format!("shell{OSC52_FIXTURE}"),
+            color_mode: format!("color{OSC52_FIXTURE}"),
+            shell_attach_mode: format!("attach{OSC52_FIXTURE}"),
+            environment: Some(format!("env{OSC52_FIXTURE}")),
+            road: Some(format!("road{OSC52_FIXTURE}")),
+            mountain: Some(format!("mtn{OSC52_FIXTURE}")),
+            palette: Some(format!("pal{OSC52_FIXTURE}")),
+            time_of_day: Some(format!("tod{OSC52_FIXTURE}")),
+            season: Some(format!("season{OSC52_FIXTURE}")),
+            animation: Some(format!("anim{OSC52_FIXTURE}")),
+            animation_type: Some(format!("atype{OSC52_FIXTURE}")),
+            image: Some(format!("img{OSC52_FIXTURE}")),
+            split_mode: Some(format!("split{OSC52_FIXTURE}")),
+            editor: Some(format!("ed{OSC52_FIXTURE}")),
+            contrast_mode: Some(format!("cm{OSC52_FIXTURE}")),
+            colorblind_mode: Some(format!("cb{OSC52_FIXTURE}")),
+            accel_mode: Some(format!("acc{OSC52_FIXTURE}")),
+            aspect: Some(format!("asp{OSC52_FIXTURE}")),
+            aspect_mode: Some(format!("aspm{OSC52_FIXTURE}")),
+            update_method: Some(format!("upd{OSC52_FIXTURE}")),
+            render_mode: Some(format!("rm{OSC52_FIXTURE}")),
+            ..SceneConfig::default()
+        };
+        sanitize_config_strings(&mut cfg);
+        for value in [
+            &cfg.cow,
+            &cfg.text,
+            &cfg.effect,
+            &cfg.eyes,
+            &cfg.tongue,
+            &cfg.default_shell,
+            &cfg.color_mode,
+            &cfg.shell_attach_mode,
+        ] {
+            assert_no_terminal_injection(value);
+        }
+        for value in [
+            &cfg.environment,
+            &cfg.road,
+            &cfg.mountain,
+            &cfg.palette,
+            &cfg.time_of_day,
+            &cfg.season,
+            &cfg.animation,
+            &cfg.animation_type,
+            &cfg.image,
+            &cfg.split_mode,
+            &cfg.editor,
+            &cfg.contrast_mode,
+            &cfg.colorblind_mode,
+            &cfg.accel_mode,
+            &cfg.aspect,
+            &cfg.aspect_mode,
+            &cfg.update_method,
+            &cfg.render_mode,
+        ] {
+            assert_no_terminal_injection(value.as_deref().unwrap_or(""));
+        }
+    }
 
     #[test]
     fn merge_overlay_wins_for_nonempty() {

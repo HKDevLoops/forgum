@@ -221,6 +221,12 @@ We follow the **Conventional Commits** specification:
 
 ---
 
+## 🔖 Versioning & releases (human-only)
+
+Contributors and AI agents must **never** decide version numbers, bump `Cargo.toml` versions, cut releases, create Git tags, or push package-manager updates on their own. All version increments, release tags, and package pushes are the exclusive prerogative of the project maintainer and happen only when explicitly commanded by the maintainer (see `AGENTS.md` §J, §R, and §S, including the dual-branch sync, triplet tagging, and all-green CI gate requirements in `docs/RELEASE_AND_UPGRADE_AUDIT_MAP.md`).
+
+---
+
 ## 📄 License
 
 By contributing to Forgum, you agree that your contributions will be licensed under the project's **[MIT License](LICENSE)**.

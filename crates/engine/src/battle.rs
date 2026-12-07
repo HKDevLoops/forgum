@@ -104,10 +104,13 @@ impl BattleCow {
     pub fn with_mascot(name: &str, mascot: &str, eyes: &str, start_x: i32) -> Self {
         let (species, mass, habitat) = mascot_combat_profile(mascot);
         Self {
-            name: name.to_string(),
-            mascot: mascot.to_string(),
+            // CWE-150: fighter names come straight from `forgum battle <name1>
+            // <name2>` and are rendered into the framebuffer and the champion
+            // line, so neutralize them at construction.
+            name: crate::sanitize::terminal_text_single_line(name),
+            mascot: crate::sanitize::terminal_text_single_line(mascot),
             species,
-            eyes: eyes.to_string(),
+            eyes: crate::sanitize::terminal_text_single_line(eyes),
             x: start_x,
             y: 5,
             alive: true,
@@ -515,7 +518,9 @@ impl Battle {
             self.cow2.hp,
             self.cow2.max_hp
         );
-        let title = format!("  ⚔️  {hp1_bar}  VS  {hp2_bar}  ⚔️");
+        let title = crate::sanitize::terminal_text_single_line(&format!(
+            "  ⚔️  {hp1_bar}  VS  {hp2_bar}  ⚔️"
+        ));
         for (i, ch) in title.chars().enumerate() {
             if i + 1 < self.width.saturating_sub(1) {
                 fb.set(i + 1, 1, Cell::new(ch, text_gold));
@@ -591,6 +596,8 @@ impl Battle {
                 format!("  🏁 Tournament ended. All hail the Victor, {winner_name}!")
             }
         };
+        // S-2: fields are `pub`, so re-sanitize at the render sink too.
+        let commentary = crate::sanitize::terminal_text_single_line(&commentary);
         for (i, ch) in commentary.chars().enumerate() {
             if i + 1 < self.width.saturating_sub(1) {
                 fb.set(i + 1, 2, Cell::new(ch, Color::rgb(255, 255, 120)));
@@ -1376,6 +1383,17 @@ pub fn run_battle(name1: &str, name2: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn render_frame_neutralizes_osc52_in_fighter_names() {
+        use crate::sanitize::test_helpers::{assert_no_terminal_injection, OSC52_FIXTURE};
+        let battle = Battle::new(
+            &format!("Alice{OSC52_FIXTURE}"),
+            &format!("Bob{OSC52_FIXTURE}"),
+        );
+        let frame = battle.render_frame();
+        assert_no_terminal_injection(&frame);
+    }
 
     #[test]
     fn battle_new_sets_positions() {

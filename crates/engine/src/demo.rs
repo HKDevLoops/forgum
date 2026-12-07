@@ -44,12 +44,19 @@ pub fn run_theme_rotate(interval_minutes: u32) -> Result<(), String> {
 
     loop {
         let name = &themes[index % themes.len()];
+        let name_clean = crate::sanitize::terminal_text_single_line(name);
         match theme::load_theme(&config_dir, name) {
             Ok(t) => match t.apply(&filter) {
-                Ok(n) => println!("Applied theme '{name}' to {n} daemon(s)."),
-                Err(e) => eprintln!("Failed to apply theme: {e}"),
+                Ok(n) => println!("Applied theme '{name_clean}' to {n} daemon(s)."),
+                Err(e) => eprintln!(
+                    "Failed to apply theme: {}",
+                    crate::sanitize::terminal_text(&e)
+                ),
             },
-            Err(e) => eprintln!("Failed to load theme: {e}"),
+            Err(e) => eprintln!(
+                "Failed to load theme: {}",
+                crate::sanitize::terminal_text(&e)
+            ),
         }
         index += 1;
         std::thread::sleep(std::time::Duration::from_secs(interval_minutes as u64 * 60));

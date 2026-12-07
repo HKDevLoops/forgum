@@ -15,11 +15,27 @@ pub struct Theme {
 
 impl Theme {
     pub fn load(path: &Path) -> Result<Self, String> {
-        let bytes =
-            fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        let display_path = crate::sanitize::terminal_text_single_line(&path.display().to_string());
+        let bytes = fs::read(path).map_err(|e| format!("failed to read {display_path}: {e}"))?;
         let text = std::str::from_utf8(&bytes)
-            .map_err(|e| format!("invalid UTF-8 in {}: {e}", path.display()))?;
-        serde_json::from_str(text).map_err(|e| format!("invalid JSON in {}: {e}", path.display()))
+            .map_err(|e| format!("invalid UTF-8 in {display_path}: {e}"))?;
+        let mut theme: Self = serde_json::from_str(text)
+            .map_err(|e| format!("invalid JSON in {display_path}: {e}"))?;
+        // S-4: theme fields flow into IPC/renderer sinks — neutralize at
+        // load so a crafted theme file cannot inject terminal escapes.
+        theme.effect = theme
+            .effect
+            .map(|s| crate::sanitize::terminal_text_single_line(&s));
+        theme.cow = theme
+            .cow
+            .map(|s| crate::sanitize::terminal_text_single_line(&s));
+        theme.eyes = theme
+            .eyes
+            .map(|s| crate::sanitize::terminal_text_single_line(&s));
+        theme.tongue = theme
+            .tongue
+            .map(|s| crate::sanitize::terminal_text_single_line(&s));
+        Ok(theme)
     }
 
     pub fn apply(&self, filter: &HerdFilter) -> Result<usize, String> {
@@ -42,7 +58,9 @@ impl Theme {
                 })
                 .collect();
             for entry in &filtered {
-                let cmd = format!(r#"{{"cmd":"COW","arg":"{}"}}"#, cow);
+                // S-4: serialize via serde_json — never interpolate into
+                // wire JSON (a `"`/`\`/newline in `cow` broke out of arg).
+                let cmd = serde_json::json!({"cmd": "COW", "arg": cow}).to_string();
                 let resp = send_command(&entry.socket_path, &cmd)?;
                 if resp.ok {
                     count += 1;
@@ -107,7 +125,10 @@ pub fn list_themes(config_dir: &Path) -> Vec<String> {
             if path.extension().and_then(|s| s.to_str()) == Some("json") {
                 path.file_stem()
                     .and_then(|s| s.to_str())
-                    .map(|s| s.to_owned())
+                    // CWE-150: theme names come from filenames and are printed
+                    // by `forgum theme list` and the TUI, so neutralize them at
+                    // the source.
+                    .map(crate::sanitize::terminal_text)
             } else {
                 None
             }
@@ -132,8 +153,10 @@ pub fn list_all_themes(config_dir: &Path) -> Vec<String> {
                     let path = entry.path();
                     if path.extension().and_then(|s| s.to_str()) == Some("json") {
                         if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                            if !names.contains(&stem.to_string()) {
-                                names.push(stem.to_string());
+                            // CWE-150: neutralize filename-derived theme names.
+                            let stem = crate::sanitize::terminal_text(stem);
+                            if !names.contains(&stem) {
+                                names.push(stem);
                             }
                         }
                     }
@@ -153,8 +176,23 @@ pub fn list_all_themes(config_dir: &Path) -> Vec<String> {
 }
 
 pub fn load_theme(config_dir: &Path, name: &str) -> Result<Theme, String> {
-    // 1. User config theme directory
-    let path = config_dir.join("themes").join(format!("{name}.json"));
+    // S-4: `name` is joined into a path — reject traversal (`../`, path
+    // separators, absolute/drive prefixes) so it cannot escape the
+    // themes directory to any readable `*.json`.
+    let clean_name = name.trim();
+    if clean_name.is_empty()
+        || clean_name == "."
+        || clean_name == ".."
+        || clean_name.contains('/')
+        || clean_name.contains('\\')
+        || clean_name.contains(':')
+    {
+        return Err(format!(
+            "invalid theme name '{}'",
+            crate::sanitize::terminal_text_single_line(clean_name)
+        ));
+    }
+    let path = config_dir.join("themes").join(format!("{clean_name}.json"));
     if path.exists() {
         return Theme::load(&path);
     }
@@ -162,7 +200,7 @@ pub fn load_theme(config_dir: &Path, name: &str) -> Result<Theme, String> {
     // 2. Data directory themes
     if let Ok(data) = forgum_platform::data_dir() {
         for theme_dir in [data.join("Themes"), data.join("themes")] {
-            let data_path = theme_dir.join(format!("{name}.json"));
+            let data_path = theme_dir.join(format!("{clean_name}.json"));
             if data_path.exists() {
                 return Theme::load(&data_path);
             }
@@ -170,7 +208,7 @@ pub fn load_theme(config_dir: &Path, name: &str) -> Result<Theme, String> {
     }
 
     // 3. Built-in preloaded theme fallback
-    if let Some(t) = get_preloaded_theme(name) {
+    if let Some(t) = get_preloaded_theme(clean_name) {
         return Ok(t);
     }
 
@@ -310,6 +348,37 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let result = load_theme(dir.path(), "nonexistent");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn load_theme_rejects_path_traversal() {
+        let dir = TempDir::new().unwrap();
+        for bad in ["../secret", "..\\secret", "/etc/passwd", "a/b", "..", ""] {
+            assert!(load_theme(dir.path(), bad).is_err(), "accepted {bad:?}");
+        }
+    }
+
+    #[test]
+    fn theme_load_sanitizes_fields() {
+        use crate::sanitize::test_helpers::{assert_no_terminal_injection, OSC52_FIXTURE};
+        let dir = TempDir::new().unwrap();
+        let themes_dir = dir.path().join("themes");
+        fs::create_dir(&themes_dir).unwrap();
+        let poisoned = serde_json::json!({
+            "effect": format!("glitch{OSC52_FIXTURE}"),
+            "cow": format!("tux{OSC52_FIXTURE}"),
+            "eyes": format!("oo{OSC52_FIXTURE}"),
+            "tongue": format!("U{OSC52_FIXTURE}"),
+        })
+        .to_string();
+        fs::write(themes_dir.join("evil.json"), poisoned).unwrap();
+        let loaded = load_theme(dir.path(), "evil").unwrap();
+        for field in [&loaded.effect, &loaded.cow, &loaded.eyes, &loaded.tongue] {
+            assert_no_terminal_injection(field.as_deref().unwrap());
+        }
+        // Wire serialization must stay valid JSON even for quote-bearing cow.
+        let wire = serde_json::json!({"cmd": "COW", "arg": loaded.cow.as_deref().unwrap()});
+        assert_eq!(wire["cmd"], "COW");
     }
 
     #[test]

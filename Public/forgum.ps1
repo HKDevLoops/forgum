@@ -91,7 +91,22 @@ function forgum {
     # Resolve color_mode: explicit param > saved config > default "rainbow".
     if (-not $ColorMode) {
         $configPath = if ($env:FORGUM_CONFIG) { $env:FORGUM_CONFIG }
-                      else { Join-Path $env:APPDATA "Forgum\config.json" }
+                      elseif ($env:XDG_CONFIG_HOME) {
+                          Join-Path (Join-Path $env:XDG_CONFIG_HOME 'forgum') 'config.json'
+                      }
+                      elseif ($env:USERPROFILE -or $env:HOME -or $env:APPDATA) {
+                          # Unified root (ADR-001), paths.rs order:
+                          # USERPROFILE -> HOME -> APPDATA.
+                          $home = if ($env:USERPROFILE) { $env:USERPROFILE } elseif ($env:HOME) { $env:HOME } else { $env:APPDATA }
+                          Join-Path (Join-Path (Join-Path $home '.config') 'forgum') 'config.json'
+                      }
+                      elseif ($env:TEMP) {
+                          Join-Path (Join-Path (Join-Path $env:TEMP '.config') 'forgum') 'config.json'
+                      }
+                      else {
+                          # Mirror paths.rs ultimate fallback.
+                          'C:\.config\forgum\config.json'
+                      }
         $ColorMode = 'rainbow'
         if (Test-Path -LiteralPath $configPath) {
             try {

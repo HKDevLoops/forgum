@@ -1,9 +1,9 @@
 //! Cross-platform paths for Forgum.
 //!
 //! Resolves config, data, runtime, and log directories according to platform
-//! conventions (XDG on Linux, Apple File System conventions on macOS,
-//! Known Folder / `%APPDATA%` on Windows). Every path can be overridden by an
-//! environment variable:
+//! conventions (XDG on Linux, Apple File System conventions on macOS, and the
+//! single unified root `%USERPROFILE%\.config\forgum` on Windows — ADR-001).
+//! Every path can be overridden by an environment variable:
 //!
 //! | Env var              | Overrides                |
 //! |----------------------|--------------------------|
@@ -23,6 +23,39 @@ use std::path::{Path, PathBuf};
 
 use crate::error::PlatformError;
 use crate::protocol::ConfigFormat;
+
+/// P-6: read an env var as a path, treating set-but-empty as unset.
+/// `var_os` returns `Some("")` for empty variables, which previously
+/// produced cwd-relative roots (`.config\forgum` under the cwd).
+fn non_empty_env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// P-6: env-derived default candidate — non-empty, and not a relative
+/// path containing `..` (which would silently escape the intended root).
+pub(crate) fn env_dir_candidate(name: &str) -> Option<PathBuf> {
+    let p = non_empty_env_path(name)?;
+    if p.is_relative() && p.components().any(|c| c == std::path::Component::ParentDir) {
+        return None;
+    }
+    Some(p)
+}
+
+/// P-6: read a `FORGUM_*` override, validating it per the module docs:
+/// empty means unset; a *relative* override containing `..` is rejected
+/// with [`PlatformError::PathEscape`]. Absolute overrides from the
+/// trusted environment are accepted as-is.
+fn env_override_path(name: &str) -> Result<Option<PathBuf>, PlatformError> {
+    let Some(p) = non_empty_env_path(name) else {
+        return Ok(None);
+    };
+    if p.is_relative() && p.components().any(|c| c == std::path::Component::ParentDir) {
+        return Err(PlatformError::PathEscape(p));
+    }
+    Ok(Some(p))
+}
 
 /// Shell kinds we know how to generate hooks for. Used by `forgum init`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -85,6 +118,9 @@ impl AppPaths {
     /// effort (runtime/log/data). Config file is *not* created — only its
     /// parent dir is.
     pub fn resolve() -> Result<Self, PlatformError> {
+        // ADR-001: on Windows, run the one-shot, backup-preserving legacy
+        // migration into the unified root before resolving.
+        maybe_migrate_legacy_dirs();
         Ok(Self {
             config: ensure_parent(config_path()?)?,
             data: ensure_dir(data_dir()?)?,
@@ -95,16 +131,16 @@ impl AppPaths {
 }
 
 pub fn config_path() -> Result<PathBuf, PlatformError> {
-    if let Some(p) = std::env::var_os("FORGUM_CONFIG") {
-        return Ok(PathBuf::from(p));
+    if let Some(p) = env_override_path("FORGUM_CONFIG")? {
+        return Ok(p);
     }
     let (path, _) = detect_config_file(None)?;
     Ok(path)
 }
 
 pub fn config_dir() -> Result<PathBuf, PlatformError> {
-    if let Some(p) = std::env::var_os("FORGUM_CONFIG") {
-        let path = PathBuf::from(p);
+    if let Some(p) = env_override_path("FORGUM_CONFIG")? {
+        let path = p;
         if let Some(parent) = path.parent() {
             return Ok(parent.to_path_buf());
         }
@@ -122,8 +158,7 @@ pub fn detect_config_file(
         let format = ConfigFormat::from_extension(ext).unwrap_or(ConfigFormat::Json);
         return Ok((p.to_path_buf(), format));
     }
-    if let Some(env_p) = std::env::var_os("FORGUM_CONFIG") {
-        let p = PathBuf::from(env_p);
+    if let Some(p) = env_override_path("FORGUM_CONFIG")? {
         let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("json");
         let format = ConfigFormat::from_extension(ext).unwrap_or(ConfigFormat::Json);
         return Ok((p, format));
@@ -162,11 +197,35 @@ pub fn detect_config_file(
 }
 
 pub fn data_dir() -> Result<PathBuf, PlatformError> {
-    if let Some(p) = std::env::var_os("FORGUM_DATA") {
-        return Ok(PathBuf::from(p));
+    data_dir_impl(true)
+}
+
+/// P-7: like [`data_dir`] but never triggers the legacy migration.
+/// Used by purge/uninstall, where migrating legacy files into the
+/// unified root moments before deleting it is a pointless side effect.
+pub(crate) fn data_dir_without_migration() -> Result<PathBuf, PlatformError> {
+    data_dir_impl(false)
+}
+
+fn data_dir_impl(migrate: bool) -> Result<PathBuf, PlatformError> {
+    if let Some(p) = env_override_path("FORGUM_DATA")? {
+        return Ok(p);
     }
     let def = default_data_dir();
+    // ADR-001: `AppPaths::resolve()` has no production call site, so the
+    // one-shot legacy migration must also run from here — the shipped binary
+    // reaches this function. Marker-guarded and idempotent: after the first
+    // run this is a single `stat` on the marker file.
+    // P-4: only migrate when the default root is actually the resolved
+    // data dir (a pure path query that resolves to a cwd/executable
+    // ancestor must not perform profile writes), and only when neither
+    // FORGUM_CONFIG nor FORGUM_DATA overrides the layout
+    // (`maybe_migrate_legacy_dirs` centralizes that guard — previously
+    // `resolve()`'s guard was undone by an unconditional call here).
     if def.join("Cows").is_dir() {
+        if migrate {
+            maybe_migrate_legacy_dirs();
+        }
         return Ok(def);
     }
     if let Ok(cwd) = std::env::current_dir() {
@@ -196,29 +255,32 @@ pub fn data_dir() -> Result<PathBuf, PlatformError> {
             return Ok(usr_share);
         }
     }
+    if migrate {
+        maybe_migrate_legacy_dirs();
+    }
     Ok(def)
 }
 
 pub fn runtime_dir() -> Result<PathBuf, PlatformError> {
-    if let Some(p) = std::env::var_os("FORGUM_RUNTIME") {
-        return Ok(PathBuf::from(p));
+    if let Some(p) = env_override_path("FORGUM_RUNTIME")? {
+        return Ok(p);
     }
     Ok(default_runtime_dir())
 }
 
 pub fn log_dir() -> Result<PathBuf, PlatformError> {
-    if let Some(p) = std::env::var_os("FORGUM_LOG") {
-        return Ok(PathBuf::from(p));
+    if let Some(p) = env_override_path("FORGUM_LOG")? {
+        return Ok(p);
     }
     Ok(default_log_dir())
 }
 
 #[cfg(unix)]
 fn default_config_dir() -> PathBuf {
-    if let Some(home) = std::env::var_os("XDG_CONFIG_HOME") {
+    if let Some(home) = env_dir_candidate("XDG_CONFIG_HOME") {
         return PathBuf::from(home).join("forgum");
     }
-    if let Some(home) = std::env::var_os("HOME") {
+    if let Some(home) = env_dir_candidate("HOME") {
         return PathBuf::from(home).join(".config").join("forgum");
     }
     PathBuf::from("/tmp/.config/forgum")
@@ -231,10 +293,10 @@ fn default_config_path() -> PathBuf {
 
 #[cfg(unix)]
 fn default_data_dir() -> PathBuf {
-    if let Some(home) = std::env::var_os("XDG_DATA_HOME") {
+    if let Some(home) = env_dir_candidate("XDG_DATA_HOME") {
         return PathBuf::from(home).join("forgum");
     }
-    if let Some(home) = std::env::var_os("HOME") {
+    if let Some(home) = env_dir_candidate("HOME") {
         return PathBuf::from(home)
             .join(".local")
             .join("share")
@@ -245,12 +307,12 @@ fn default_data_dir() -> PathBuf {
 
 #[cfg(unix)]
 fn default_runtime_dir() -> PathBuf {
-    if let Some(p) = std::env::var_os("XDG_RUNTIME_DIR") {
+    if let Some(p) = env_dir_candidate("XDG_RUNTIME_DIR") {
         return PathBuf::from(p).join("forgum");
     }
     #[allow(unsafe_code)]
     let uid = unsafe { libc::getuid() };
-    if let Some(tmp) = std::env::var_os("TMPDIR") {
+    if let Some(tmp) = env_dir_candidate("TMPDIR") {
         return PathBuf::from(tmp).join(format!("forgum-{}", uid));
     }
     PathBuf::from(format!("/tmp/forgum-{}", uid))
@@ -258,10 +320,10 @@ fn default_runtime_dir() -> PathBuf {
 
 #[cfg(unix)]
 fn default_log_dir() -> PathBuf {
-    if let Some(p) = std::env::var_os("XDG_STATE_HOME") {
+    if let Some(p) = env_dir_candidate("XDG_STATE_HOME") {
         return PathBuf::from(p).join("forgum");
     }
-    if let Some(home) = std::env::var_os("HOME") {
+    if let Some(home) = env_dir_candidate("HOME") {
         return PathBuf::from(home)
             .join(".local")
             .join("state")
@@ -272,13 +334,13 @@ fn default_log_dir() -> PathBuf {
 
 #[cfg(windows)]
 fn default_config_dir() -> PathBuf {
-    if let Some(userprofile) = std::env::var_os("USERPROFILE") {
+    if let Some(userprofile) = env_dir_candidate("USERPROFILE") {
         return PathBuf::from(userprofile).join(".config").join("forgum");
     }
-    if let Some(home) = std::env::var_os("HOME") {
+    if let Some(home) = env_dir_candidate("HOME") {
         return PathBuf::from(home).join(".config").join("forgum");
     }
-    if let Some(appdata) = std::env::var_os("APPDATA") {
+    if let Some(appdata) = env_dir_candidate("APPDATA") {
         return PathBuf::from(appdata).join(".config").join("forgum");
     }
     PathBuf::from("C:\\.config\\forgum")
@@ -291,26 +353,20 @@ fn default_config_path() -> PathBuf {
 
 #[cfg(windows)]
 fn default_data_dir() -> PathBuf {
-    if let Some(appdata) = std::env::var_os("APPDATA") {
-        return PathBuf::from(appdata).join("Forgum");
-    }
-    PathBuf::from("C:\\Forgum")
+    // ADR-001: data (packs, completions, thought_state.json) lives in the
+    // same single root as config. `data_dir()` keeps its Cows-search
+    // semantics on top of this default.
+    default_config_dir()
 }
 
 #[cfg(windows)]
 fn default_runtime_dir() -> PathBuf {
-    if let Some(tmp) = std::env::var_os("TEMP") {
-        return PathBuf::from(tmp).join("Forgum");
-    }
-    PathBuf::from("C:\\Windows\\Temp\\Forgum")
+    default_config_dir().join("runtime")
 }
 
 #[cfg(windows)]
 fn default_log_dir() -> PathBuf {
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        return PathBuf::from(local).join("Forgum").join("Logs");
-    }
-    PathBuf::from("C:\\Forgum\\Logs")
+    default_config_dir().join("logs")
 }
 
 /// Ensure the *parent* of a file path exists; the file itself may not.
@@ -337,11 +393,11 @@ fn ensure_dir(path: PathBuf) -> Result<PathBuf, PlatformError> {
 pub fn home_dir() -> Option<PathBuf> {
     #[cfg(unix)]
     {
-        std::env::var_os("HOME").map(PathBuf::from)
+        env_dir_candidate("HOME").map(PathBuf::from)
     }
     #[cfg(windows)]
     {
-        std::env::var_os("USERPROFILE").map(PathBuf::from)
+        env_dir_candidate("USERPROFILE").map(PathBuf::from)
     }
 }
 
@@ -435,15 +491,6 @@ pub fn candidate_runtime_dirs() -> Vec<PathBuf> {
     if let Ok(rt) = runtime_dir() {
         dirs.push(rt);
     }
-    #[cfg(windows)]
-    {
-        if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            let p = PathBuf::from(local).join("Forgum");
-            if !dirs.contains(&p) {
-                dirs.push(p);
-            }
-        }
-    }
     #[cfg(unix)]
     {
         #[allow(unsafe_code)]
@@ -473,7 +520,8 @@ pub fn candidate_runtime_dirs() -> Vec<PathBuf> {
 /// Compute the path to a daemon state file for a given session ID.
 ///
 /// On Unix: `$XDG_RUNTIME_DIR/Forgum/daemon-{id}.json`
-/// On Windows: `%LOCALAPPDATA%/Forgum/daemon-{id}.json`
+/// On Windows: `<root>\runtime\daemon-{id}.json` where `<root>` is the unified
+/// `%USERPROFILE%\.config\forgum` config root (ADR-001).
 #[must_use]
 pub fn daemon_state_path(session_id: &str) -> PathBuf {
     require_safe_session_id(session_id);
@@ -490,7 +538,8 @@ pub fn daemon_state_path(session_id: &str) -> PathBuf {
 /// Compute the path to a control socket for a given session ID.
 ///
 /// On Unix: `$XDG_RUNTIME_DIR/Forgum/ctrl-{id}.sock`
-/// On Windows: `%LOCALAPPDATA%/Forgum/ctrl-{id}.pipe`
+/// On Windows: `<root>\runtime\ctrl-{id}.pipe` where `<root>` is the unified
+/// `%USERPROFILE%\.config\forgum` config root (ADR-001).
 #[must_use]
 pub fn control_socket_path(session_id: &str) -> PathBuf {
     require_safe_session_id(session_id);
@@ -566,6 +615,427 @@ pub fn detect_session_id() -> String {
     #[cfg(windows)]
     {
         format!("shell-{}", std::process::id())
+    }
+}
+
+/// One-shot marker file written into the unified config root once the
+/// ADR-001 legacy migration has run. Its presence short-circuits
+/// [`migrate_legacy_dirs`].
+#[cfg(windows)]
+const MIGRATION_MARKER: &str = ".forgum-migrated-v1";
+
+/// Legacy pre-ADR-001 state locations on Windows, paired with the label used
+/// for their snapshot inside `<root>\legacy-backup\<timestamp>`.
+#[cfg(windows)]
+fn legacy_source_dirs() -> Vec<(PathBuf, &'static str)> {
+    let mut sources = Vec::new();
+    if let Some(p) = env_dir_candidate("APPDATA") {
+        sources.push((PathBuf::from(p).join("Forgum"), "APPDATA-Forgum"));
+    }
+    if let Some(p) = env_dir_candidate("LOCALAPPDATA") {
+        sources.push((
+            PathBuf::from(p).join("Forgum").join("Logs"),
+            "LOCALAPPDATA-Forgum-Logs",
+        ));
+    }
+    if let Some(p) = env_dir_candidate("TEMP") {
+        sources.push((PathBuf::from(p).join("Forgum"), "TEMP-Forgum"));
+    }
+    sources
+}
+
+/// Recursively copy `src` into `dst`, copying only files whose destination
+/// does not exist yet. Existing destinations are recorded in `skipped` and
+/// never overwritten; nothing under `src` is ever deleted.
+///
+/// P-1 hardening:
+/// - Symlinks/junctions are never followed: each entry is classified with
+///   `symlink_metadata`, and a link is skipped + recorded in `skipped`
+///   (so target contents outside the legacy tree are never copied, and a
+///   link cycle cannot recurse forever — depth is also capped).
+/// - The destination is created with `create_new` (no check-then-copy
+///   TOCTOU: a destination — or dangling symlink — swapped in between is
+///   reported as skipped, never truncated/written through).
+/// - A failing sibling does not abort the rest: the first error is
+///   collected and returned after all siblings were attempted (P-2).
+#[cfg(windows)]
+fn copy_merge_missing(src: &Path, dst: &Path, skipped: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    copy_merge_missing_at(src, dst, skipped, 0)
+}
+
+#[cfg(windows)]
+fn copy_merge_missing_at(
+    src: &Path,
+    dst: &Path,
+    skipped: &mut Vec<PathBuf>,
+    depth: usize,
+) -> std::io::Result<()> {
+    use std::io::Write as _;
+    if depth > 32 {
+        skipped.push(src.to_path_buf());
+        return Ok(());
+    }
+    let md = match std::fs::symlink_metadata(src) {
+        Ok(md) => md,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let ft = md.file_type();
+    if ft.is_symlink() {
+        skipped.push(dst.to_path_buf());
+        return Ok(());
+    }
+    if ft.is_dir() {
+        std::fs::create_dir_all(dst)?;
+        let mut first_err: Option<std::io::Error> = None;
+        for entry in std::fs::read_dir(src)? {
+            match entry {
+                Ok(entry) => {
+                    let r = copy_merge_missing_at(
+                        &entry.path(),
+                        &dst.join(entry.file_name()),
+                        skipped,
+                        depth + 1,
+                    );
+                    if let Err(e) = r {
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        return match first_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        };
+    }
+    if ft.is_file() {
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dst)
+        {
+            Ok(mut out) => {
+                let mut inp = std::fs::File::open(src)?;
+                std::io::copy(&mut inp, &mut out)?;
+                out.flush()?;
+                Ok(())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                skipped.push(dst.to_path_buf());
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    } else {
+        // Pipes/sockets/devices: neither copied nor merged (unchanged).
+        Ok(())
+    }
+}
+
+/// Current UTC time formatted as `yyyyMMdd-HHmmss`, derived from
+/// `SystemTime` alone (no external time dependency) via Howard Hinnant's
+/// civil-from-days algorithm.
+#[cfg(windows)]
+fn utc_now_compact() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    let sod = secs % 86_400;
+    let (hh, mm, ss) = (sod / 3_600, (sod % 3_600) / 60, sod % 60);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64; // day of era [0, 146096]
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let mut year = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let day = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    if month <= 2 {
+        year += 1;
+    }
+    format!("{year:04}{month:02}{day:02}-{hh:02}{mm:02}{ss:02}")
+}
+
+/// ADR-001 one-shot, backup-preserving migration of legacy Windows state into
+/// the unified `<root>` (`%USERPROFILE%\.config\forgum`). Called from
+/// [`AppPaths::resolve`] and [`data_dir`] on Windows only, via
+/// [`maybe_migrate_legacy_dirs`].
+///
+/// Behavior:
+/// - If `<root>\.forgum-migrated-v1` exists, this is a no-op (idempotent).
+/// - Otherwise the legacy sources (`%APPDATA%\Forgum`,
+///   `%LOCALAPPDATA%\Forgum\Logs`, `%TEMP%\Forgum`) that are real
+///   directories are snapshotted in full into
+///   `<root>\legacy-backup\<yyyyMMdd-HHmmss>-<pid>\<label>` (P-3: the pid
+///   suffix prevents same-second stamp collisions from silently skipping
+///   backup files into a discarded vec).
+/// - Then missing items only are merge-copied: `packs/`, `completions/`,
+///   `thought_state.json`, `config.json`/`config.toml` (P-5: the old
+///   Windows config location; from `%APPDATA%\Forgum`),
+///   `logs/*` (from `%LOCALAPPDATA%\Forgum\Logs`, into the resolved log
+///   dir honoring `FORGUM_LOG`), and `runtime/*.json` case-insensitively
+///   (from `%TEMP%\Forgum`, into the resolved runtime dir honoring
+///   `FORGUM_RUNTIME` — P-4). Existing targets are never overwritten;
+///   symlinks are skipped and reported (P-1); every skipped item is
+///   reported in ONE `eprintln!` summary line.
+/// - Nothing is ever deleted. The marker is written (create-new) last,
+///   and ONLY on full success (P-2): any backup/merge failure leaves the
+///   marker unwritten so the next start retries.
+/// - Concurrency (P-3): an exclusive `.forgum-migrating` claim file
+///   (create-new, 60 s staleness) serializes simultaneous starters; a
+///   second process returns 0 and leaves migration to the claim holder.
+///
+/// Returns the number of skipped items (conflicts + refused links).
+#[cfg(windows)]
+#[must_use]
+pub fn migrate_legacy_dirs() -> usize {
+    let root = default_config_dir();
+    // P-4: merge targets honor FORGUM_LOG / FORGUM_RUNTIME overrides.
+    let logs_dir = env_override_path("FORGUM_LOG")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| root.join("logs"));
+    let runtime_dir = env_override_path("FORGUM_RUNTIME")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| root.join("runtime"));
+    migrate_legacy_dirs_into(&root, &logs_dir, &runtime_dir, &legacy_source_dirs())
+}
+
+/// P-4: run the legacy migration unless the caller manages their own
+/// layout via `FORGUM_CONFIG` or `FORGUM_DATA`. Single guard used by both
+/// [`AppPaths::resolve`] and [`data_dir`] (previously `data_dir` migrated
+/// unconditionally, defeating `resolve()`'s `FORGUM_CONFIG` skip).
+fn maybe_migrate_legacy_dirs() {
+    #[cfg(windows)]
+    {
+        if env_override_path("FORGUM_CONFIG").ok().flatten().is_none()
+            && env_override_path("FORGUM_DATA").ok().flatten().is_none()
+        {
+            let _ = migrate_legacy_dirs();
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = ();
+    }
+}
+
+/// Testable core of [`migrate_legacy_dirs`] with explicit root, merge
+/// targets, and sources.
+#[cfg(windows)]
+fn migrate_legacy_dirs_into(
+    root: &Path,
+    logs_dir: &Path,
+    runtime_dir: &Path,
+    sources: &[(PathBuf, &'static str)],
+) -> usize {
+    let marker = root.join(MIGRATION_MARKER);
+    if marker.exists() {
+        return 0;
+    }
+    let _ = std::fs::create_dir_all(root);
+
+    // P-3: exclusive claim so simultaneous starters do not interleave
+    // copies/marker writes. A claim younger than 60 s means another
+    // process is migrating; an older claim is stale (crashed holder).
+    let claim = root.join(".forgum-migrating");
+    let claim_guard = match MigrationClaim::acquire(&claim) {
+        Some(g) => g,
+        None => return 0,
+    };
+
+    let mut skipped: Vec<PathBuf> = Vec::new();
+    let mut any_failure = false;
+    // Real directories only — a symlinked source root is refused (P-1).
+    let existing: Vec<&(PathBuf, &'static str)> = sources
+        .iter()
+        .filter(|(p, _)| {
+            std::fs::symlink_metadata(p)
+                .map(|md| md.is_dir() && !md.file_type().is_symlink())
+                .unwrap_or(false)
+        })
+        .collect();
+
+    if !existing.is_empty() {
+        let stamp = format!("{}-{}", utc_now_compact(), std::process::id());
+        let backup = root.join("legacy-backup").join(&stamp);
+        // Full snapshot first.
+        for (src, label) in &existing {
+            let mut backup_skipped = Vec::new();
+            if let Err(e) = copy_merge_missing(src, &backup.join(label), &mut backup_skipped) {
+                eprintln!("forgum: legacy backup of {} failed: {e}", src.display());
+                any_failure = true;
+            }
+            if !backup_skipped.is_empty() {
+                eprintln!(
+                    "forgum: legacy backup of {} skipped {} item(s) (links/conflicts): {}",
+                    src.display(),
+                    backup_skipped.len(),
+                    backup_skipped
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+        }
+        // Merge-copy missing items only into the unified root. Each item
+        // is attempted independently (P-2: one failure must not abort
+        // the remaining items).
+        for (src, label) in &existing {
+            let mut run = |item_src: &Path, item_dst: &Path, skipped: &mut Vec<PathBuf>| {
+                if let Err(e) = copy_merge_missing(item_src, item_dst, skipped) {
+                    eprintln!(
+                        "forgum: legacy migration of {} failed: {e}",
+                        item_src.display()
+                    );
+                    any_failure = true;
+                }
+            };
+            match *label {
+                "APPDATA-Forgum" => {
+                    run(&src.join("packs"), &root.join("packs"), &mut skipped);
+                    run(
+                        &src.join("completions"),
+                        &root.join("completions"),
+                        &mut skipped,
+                    );
+                    run(
+                        &src.join("thought_state.json"),
+                        &root.join("thought_state.json"),
+                        &mut skipped,
+                    );
+                    // P-5: legacy Windows config location.
+                    run(
+                        &src.join("config.json"),
+                        &root.join("config.json"),
+                        &mut skipped,
+                    );
+                    run(
+                        &src.join("config.toml"),
+                        &root.join("config.toml"),
+                        &mut skipped,
+                    );
+                }
+                "LOCALAPPDATA-Forgum-Logs" => {
+                    run(src, logs_dir, &mut skipped);
+                }
+                "TEMP-Forgum" => {
+                    // Only daemon/state JSON files move into runtime; sockets
+                    // and pipes are session-scoped and stay behind.
+                    if let Ok(entries) = std::fs::read_dir(src) {
+                        for entry in entries.flatten() {
+                            let p = entry.path();
+                            // symlink_metadata: never follow links (P-1);
+                            // extension match is case-insensitive (P-5).
+                            let is_plain_json = std::fs::symlink_metadata(&p)
+                                .map(|md| {
+                                    md.is_file()
+                                        && !md.file_type().is_symlink()
+                                        && p.extension()
+                                            .and_then(|e| e.to_str())
+                                            .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+                                })
+                                .unwrap_or(false);
+                            if is_plain_json {
+                                run(&p, &runtime_dir.join(entry.file_name()), &mut skipped);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let _ = std::fs::write(root.join("legacy-backup").join(".last-stamp"), &stamp);
+    }
+
+    if !skipped.is_empty() {
+        let list: Vec<String> = skipped.iter().map(|p| p.display().to_string()).collect();
+        eprintln!(
+            "forgum: legacy migration kept {} existing file(s) in the new root (skipped): {}",
+            skipped.len(),
+            list.join(", ")
+        );
+    }
+
+    drop(claim_guard);
+    if any_failure {
+        // P-2: no marker — the next start retries the whole migration.
+        eprintln!("forgum: legacy migration incomplete (see above); will retry on next start");
+        return skipped.len();
+    }
+    // Atomic marker creation: if a concurrent winner already wrote it,
+    // create_new reports AlreadyExists and we simply keep their result.
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&marker)
+    {
+        Ok(_) | Err(_) => {}
+    }
+    skipped.len()
+}
+
+/// RAII migration claim file (P-3): removed on drop, including early
+/// returns from `migrate_legacy_dirs_into`.
+#[cfg(windows)]
+struct MigrationClaim {
+    path: PathBuf,
+}
+
+#[cfg(windows)]
+impl MigrationClaim {
+    fn acquire(path: &Path) -> Option<Self> {
+        for attempt in 0..2 {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+            {
+                Ok(_) => {
+                    return Some(Self {
+                        path: path.to_path_buf(),
+                    })
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if attempt == 1 {
+                        return None;
+                    }
+                    // Steal only a stale claim (>60 s old).
+                    let stale = std::fs::metadata(path)
+                        .and_then(|md| md.modified())
+                        .map(|t| t.elapsed().map(|d| d.as_secs() > 60).unwrap_or(false))
+                        .unwrap_or(false);
+                    if !stale {
+                        return None;
+                    }
+                    let _ = std::fs::remove_file(path);
+                }
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+}
+
+#[cfg(windows)]
+impl Drop for MigrationClaim {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 
@@ -724,5 +1194,407 @@ mod tests {
                 None => std::env::remove_var(key),
             }
         }
+    }
+
+    /// Points every profile-related env var at a tempdir and clears the
+    /// FORGUM_*/XDG_* overrides, so tests never touch the real user profile.
+    /// Restores everything on drop.
+    #[cfg(windows)]
+    struct WinEnvGuard {
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    }
+
+    #[cfg(windows)]
+    impl WinEnvGuard {
+        #[allow(unsafe_code)]
+        fn isolate(tmp: &Path) -> Self {
+            const KEYS: [&str; 14] = [
+                "USERPROFILE",
+                "HOME",
+                "APPDATA",
+                "LOCALAPPDATA",
+                "TEMP",
+                "TMP",
+                "FORGUM_CONFIG",
+                "FORGUM_DATA",
+                "FORGUM_RUNTIME",
+                "FORGUM_LOG",
+                "XDG_CONFIG_HOME",
+                "XDG_DATA_HOME",
+                "XDG_RUNTIME_DIR",
+                "XDG_STATE_HOME",
+            ];
+            let mut saved = Vec::new();
+            for k in KEYS {
+                saved.push((k, std::env::var_os(k)));
+            }
+            unsafe {
+                std::env::set_var("USERPROFILE", tmp.join("home"));
+                std::env::set_var("HOME", tmp.join("home"));
+                std::env::set_var("APPDATA", tmp.join("appdata"));
+                std::env::set_var("LOCALAPPDATA", tmp.join("localappdata"));
+                std::env::set_var("TEMP", tmp.join("temp"));
+                std::env::set_var("TMP", tmp.join("temp"));
+                for k in [
+                    "FORGUM_CONFIG",
+                    "FORGUM_DATA",
+                    "FORGUM_RUNTIME",
+                    "FORGUM_LOG",
+                    "XDG_CONFIG_HOME",
+                    "XDG_DATA_HOME",
+                    "XDG_RUNTIME_DIR",
+                    "XDG_STATE_HOME",
+                ] {
+                    std::env::remove_var(k);
+                }
+            }
+            Self { saved }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for WinEnvGuard {
+        #[allow(unsafe_code)]
+        fn drop(&mut self) {
+            unsafe {
+                for (k, v) in &self.saved {
+                    match v {
+                        Some(val) => std::env::set_var(k, val),
+                        None => std::env::remove_var(k),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_dirs_share_single_root() {
+        let _guard = env_lock().lock().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let _env = WinEnvGuard::isolate(tmp.path());
+        let root = tmp.path().join("home").join(".config").join("forgum");
+        assert_eq!(default_config_dir(), root);
+        assert_eq!(
+            default_data_dir(),
+            root,
+            "ADR-001: data shares the config root"
+        );
+        assert_eq!(default_log_dir(), root.join("logs"));
+        assert_eq!(default_runtime_dir(), root.join("runtime"));
+        // data_dir() keeps its Cows-search semantics on top of the new default:
+        // once <root>/Cows exists it resolves to the root itself.
+        std::fs::create_dir_all(root.join("Cows")).unwrap();
+        assert_eq!(data_dir().unwrap(), root);
+        // candidate_runtime_dirs() must not probe legacy %LOCALAPPDATA%\Forgum.
+        let dirs = candidate_runtime_dirs();
+        assert!(dirs.contains(&root.join("runtime")));
+        assert!(
+            !dirs
+                .iter()
+                .any(|d| d.starts_with(tmp.path().join("localappdata"))),
+            "legacy LOCALAPPDATA probe must be gone: {dirs:?}"
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    #[allow(unsafe_code)]
+    fn empty_and_escaping_forgum_overrides_are_rejected() {
+        // P-6: set-but-empty override = unset (never cwd-relative);
+        // relative override with `..` = PathEscape.
+        let _guard = env_lock().lock().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let _env = WinEnvGuard::isolate(tmp.path());
+        let root = tmp.path().join("home").join(".config").join("forgum");
+
+        unsafe {
+            std::env::set_var("FORGUM_CONFIG", "");
+        }
+        let p = config_path().unwrap();
+        assert!(p.is_absolute(), "empty override must fall through: {p:?}");
+        assert_eq!(p, root.join("config.json"));
+
+        unsafe {
+            std::env::set_var("FORGUM_CONFIG", "../escape/config.json");
+        }
+        assert!(
+            matches!(config_path(), Err(PlatformError::PathEscape(_))),
+            "relative .. override must be rejected"
+        );
+        unsafe {
+            std::env::remove_var("FORGUM_CONFIG");
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_migration_merges_backs_up_and_is_idempotent() {
+        let _guard = env_lock().lock().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let _env = WinEnvGuard::isolate(tmp.path());
+        let t = tmp.path();
+        let root = t.join("home").join(".config").join("forgum");
+        let appdata_forgum = t.join("appdata").join("Forgum");
+        let lad_logs = t.join("localappdata").join("Forgum").join("Logs");
+        let temp_forgum = t.join("temp").join("Forgum");
+
+        // New root already has a conflicting thought_state.json.
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("thought_state.json"), "new").unwrap();
+
+        // Legacy %APPDATA%\Forgum content.
+        std::fs::create_dir_all(appdata_forgum.join("packs").join("p1")).unwrap();
+        std::fs::write(
+            appdata_forgum.join("packs").join("p1").join("cow.txt"),
+            "pack-data",
+        )
+        .unwrap();
+        std::fs::create_dir_all(appdata_forgum.join("completions")).unwrap();
+        std::fs::write(
+            appdata_forgum.join("completions").join("forgum.bash"),
+            "# hook",
+        )
+        .unwrap();
+        std::fs::write(appdata_forgum.join("thought_state.json"), "old").unwrap();
+        // Legacy %LOCALAPPDATA%\Forgum\Logs content.
+        std::fs::create_dir_all(&lad_logs).unwrap();
+        std::fs::write(lad_logs.join("app.log"), "log-line").unwrap();
+        // Legacy %TEMP%\Forgum content (json moves, pipe does not).
+        std::fs::create_dir_all(&temp_forgum).unwrap();
+        std::fs::write(temp_forgum.join("daemon-abc.json"), "{}").unwrap();
+        std::fs::write(temp_forgum.join("ctrl-abc.pipe"), "pipe").unwrap();
+
+        let skipped = migrate_legacy_dirs();
+        assert_eq!(skipped, 1, "only thought_state.json conflicts");
+
+        // Missing items were merge-copied into the root.
+        assert_eq!(
+            std::fs::read_to_string(root.join("packs").join("p1").join("cow.txt")).unwrap(),
+            "pack-data"
+        );
+        assert!(root.join("completions").join("forgum.bash").is_file());
+        assert_eq!(
+            std::fs::read_to_string(root.join("logs").join("app.log")).unwrap(),
+            "log-line"
+        );
+        assert!(root.join("runtime").join("daemon-abc.json").is_file());
+        assert!(!root.join("runtime").join("ctrl-abc.pipe").exists());
+        // The conflict kept the new-root version, untouched.
+        assert_eq!(
+            std::fs::read_to_string(root.join("thought_state.json")).unwrap(),
+            "new"
+        );
+        // Full backup snapshot exists under legacy-backup/<yyyyMMdd-HHmmss>.
+        let backup_root = root.join("legacy-backup");
+        let stamps: Vec<std::ffi::OsString> = std::fs::read_dir(&backup_root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(stamps.len(), 1, "exactly one timestamped snapshot");
+        let stamp = stamps[0].to_str().unwrap().to_string();
+        // P-3: stamp is `yyyyMMdd-HHmmss-<pid>` — pid suffix prevents
+        // same-second collisions between concurrent/rapid runs.
+        assert!(stamp.len() > 15, "yyyyMMdd-HHmmss-<pid>: {stamp}");
+        assert_eq!(stamp.chars().nth(8), Some('-'), "yyyyMMdd-HHmmss: {stamp}");
+        assert_eq!(stamp.as_bytes()[15], b'-', "pid suffix separator: {stamp}");
+        let snap = backup_root.join(&stamp);
+        assert_eq!(
+            std::fs::read_to_string(snap.join("APPDATA-Forgum").join("thought_state.json"))
+                .unwrap(),
+            "old"
+        );
+        assert!(snap
+            .join("LOCALAPPDATA-Forgum-Logs")
+            .join("app.log")
+            .is_file());
+        assert!(snap.join("TEMP-Forgum").join("ctrl-abc.pipe").is_file());
+        // Nothing was deleted from the legacy sources.
+        assert!(appdata_forgum.join("thought_state.json").is_file());
+        assert!(lad_logs.join("app.log").is_file());
+        assert!(temp_forgum.join("daemon-abc.json").is_file());
+        // Marker written.
+        assert!(root.join(".forgum-migrated-v1").is_file());
+
+        // Second run is a no-op thanks to the marker.
+        assert_eq!(migrate_legacy_dirs(), 0);
+        let stamps2 = std::fs::read_dir(&backup_root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+            .count();
+        assert_eq!(stamps2, 1, "marker must prevent a second backup snapshot");
+        assert_eq!(
+            std::fs::read_to_string(root.join("thought_state.json")).unwrap(),
+            "new"
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn migration_merges_legacy_config_and_uppercase_json() {
+        // P-5: legacy config.json/config.toml merge; *.JSON (uppercase)
+        // runtime files merge too.
+        let _guard = env_lock().lock().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let _env = WinEnvGuard::isolate(tmp.path());
+        let t = tmp.path();
+        let root = t.join("home").join(".config").join("forgum");
+        let appdata_forgum = t.join("appdata").join("Forgum");
+        let temp_forgum = t.join("temp").join("Forgum");
+        std::fs::create_dir_all(&appdata_forgum).unwrap();
+        std::fs::write(appdata_forgum.join("config.json"), "{\"cow\":\"tux\"}").unwrap();
+        std::fs::create_dir_all(&temp_forgum).unwrap();
+        std::fs::write(temp_forgum.join("DAEMON-UP.JSON"), "{}").unwrap();
+
+        let _ = migrate_legacy_dirs();
+        assert_eq!(
+            std::fs::read_to_string(root.join("config.json")).unwrap(),
+            "{\"cow\":\"tux\"}"
+        );
+        assert!(root.join("runtime").join("DAEMON-UP.JSON").is_file());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn migration_skips_symlinks_and_never_copies_link_targets() {
+        // P-1: a symlinked entry inside a legacy source must be skipped
+        // (and reported), never followed into the new root/backup.
+        let _guard = env_lock().lock().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let _env = WinEnvGuard::isolate(tmp.path());
+        let t = tmp.path();
+        let root = t.join("home").join(".config").join("forgum");
+        let appdata_forgum = t.join("appdata").join("Forgum");
+        let outside = t.join("outside-target.txt");
+        std::fs::write(&outside, "secret-outside").unwrap();
+        std::fs::create_dir_all(appdata_forgum.join("packs")).unwrap();
+        std::fs::write(appdata_forgum.join("packs").join("real.txt"), "real").unwrap();
+        if std::os::windows::fs::symlink_file(
+            &outside,
+            appdata_forgum.join("packs").join("link.txt"),
+        )
+        .is_err()
+        {
+            // Symlink creation needs privilege/developer mode on some
+            // Windows configs; the copy logic is covered by construction
+            // (symlink_metadata classification) when unavailable.
+            return;
+        }
+
+        let skipped = migrate_legacy_dirs();
+        assert!(!root.join("packs").join("link.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(root.join("packs").join("real.txt")).unwrap(),
+            "real"
+        );
+        assert!(skipped >= 1, "symlink skip must be reported, got {skipped}");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn resolve_runs_windows_migration_once() {
+        let _guard = env_lock().lock().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let _env = WinEnvGuard::isolate(tmp.path());
+        let t = tmp.path();
+        let root = t.join("home").join(".config").join("forgum");
+        let appdata_forgum = t.join("appdata").join("Forgum");
+        std::fs::create_dir_all(&appdata_forgum).unwrap();
+        std::fs::write(appdata_forgum.join("thought_state.json"), "old").unwrap();
+
+        let paths = AppPaths::resolve().unwrap();
+        assert!(root.join(".forgum-migrated-v1").is_file());
+        assert!(root.join("thought_state.json").is_file());
+        assert_eq!(paths.log, root.join("logs"));
+        assert_eq!(paths.runtime, root.join("runtime"));
+        assert!(paths.log.is_dir());
+        assert!(paths.runtime.is_dir());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn data_dir_runs_windows_migration_once() {
+        let _guard = env_lock().lock().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let _env = WinEnvGuard::isolate(tmp.path());
+        let t = tmp.path();
+        let root = t.join("home").join(".config").join("forgum");
+        let appdata_forgum = t.join("appdata").join("Forgum");
+        let lad_logs = t.join("localappdata").join("Forgum").join("Logs");
+        let temp_forgum = t.join("temp").join("Forgum");
+
+        // New root already has a conflicting thought_state.json; a Cows dir
+        // makes data_dir() deterministically resolve to the root.
+        std::fs::create_dir_all(root.join("Cows")).unwrap();
+        std::fs::write(root.join("thought_state.json"), "new").unwrap();
+        std::fs::create_dir_all(appdata_forgum.join("packs").join("p1")).unwrap();
+        std::fs::write(
+            appdata_forgum.join("packs").join("p1").join("cow.txt"),
+            "pack-data",
+        )
+        .unwrap();
+        std::fs::create_dir_all(appdata_forgum.join("completions")).unwrap();
+        std::fs::write(
+            appdata_forgum.join("completions").join("forgum.bash"),
+            "# hook",
+        )
+        .unwrap();
+        std::fs::write(appdata_forgum.join("thought_state.json"), "old").unwrap();
+        std::fs::create_dir_all(&lad_logs).unwrap();
+        std::fs::write(lad_logs.join("app.log"), "log-line").unwrap();
+        std::fs::create_dir_all(&temp_forgum).unwrap();
+        std::fs::write(temp_forgum.join("daemon-abc.json"), "{}").unwrap();
+
+        // Triggered solely via data_dir() — no resolve()/migrate call here.
+        assert_eq!(data_dir().unwrap(), root);
+
+        // Missing files were copied; the existing target was preserved.
+        assert_eq!(
+            std::fs::read_to_string(root.join("packs").join("p1").join("cow.txt")).unwrap(),
+            "pack-data"
+        );
+        assert!(root.join("completions").join("forgum.bash").is_file());
+        assert_eq!(
+            std::fs::read_to_string(root.join("logs").join("app.log")).unwrap(),
+            "log-line"
+        );
+        assert!(root.join("runtime").join("daemon-abc.json").is_file());
+        assert_eq!(
+            std::fs::read_to_string(root.join("thought_state.json")).unwrap(),
+            "new"
+        );
+        // Backup snapshot created, holding the pre-migration legacy content.
+        let backup_root = root.join("legacy-backup");
+        let stamps: Vec<_> = std::fs::read_dir(&backup_root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+            .collect();
+        assert_eq!(stamps.len(), 1, "exactly one timestamped snapshot");
+        let snap = backup_root.join(stamps[0].file_name());
+        assert_eq!(
+            std::fs::read_to_string(snap.join("APPDATA-Forgum").join("thought_state.json"))
+                .unwrap(),
+            "old"
+        );
+        assert!(snap
+            .join("APPDATA-Forgum")
+            .join("packs")
+            .join("p1")
+            .join("cow.txt")
+            .is_file());
+        assert!(root.join(".forgum-migrated-v1").is_file());
+
+        // Repeat data_dir() calls stay marker-guarded: no second snapshot.
+        assert_eq!(data_dir().unwrap(), root);
+        let stamps2 = std::fs::read_dir(&backup_root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+            .count();
+        assert_eq!(stamps2, 1, "marker must prevent a second backup snapshot");
     }
 }

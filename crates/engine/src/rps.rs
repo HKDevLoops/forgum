@@ -251,6 +251,12 @@ pub fn render_showdown_arena(
     cpu_move: RpsMove,
     outcome: RpsOutcome,
 ) -> String {
+    // CWE-150: fighter names arrive from CLI args and must never reach the
+    // arena frame with escape/control payloads intact.
+    let player_name = crate::sanitize::terminal_text_single_line(player_name);
+    let cpu_name = crate::sanitize::terminal_text_single_line(cpu_name);
+    let player_name = player_name.as_str();
+    let cpu_name = cpu_name.as_str();
     let mut out = String::with_capacity(2048);
     let border = "=".repeat(74);
 
@@ -420,6 +426,11 @@ pub fn render_liquid_showdown_frame(
     outcome: RpsOutcome,
     elapsed: f32,
 ) -> String {
+    // CWE-150: names are CLI-controlled; scrub before any frame composition.
+    let player_name = crate::sanitize::terminal_text_single_line(player_name);
+    let cpu_name = crate::sanitize::terminal_text_single_line(cpu_name);
+    let player_name = player_name.as_str();
+    let cpu_name = cpu_name.as_str();
     let (term_w, _) = forgum_platform::terminal_size();
     let width = (term_w as usize).clamp(74, 90);
     let mut out = String::with_capacity(3072);
@@ -664,6 +675,11 @@ pub fn run_liquid_showdown(
     outcome: RpsOutcome,
     fps: u16,
 ) {
+    // CWE-150: sanitize once at the loop ingress so every emitted frame is clean.
+    let player_name = crate::sanitize::terminal_text_single_line(player_name);
+    let cpu_name = crate::sanitize::terminal_text_single_line(cpu_name);
+    let player_name = player_name.as_str();
+    let cpu_name = cpu_name.as_str();
     let target_fps = fps.clamp(5, 240) as u32;
     let mut governor = crate::engine_core::LiquidFrameGovernor::new(target_fps);
     let shutdown = forgum_platform::ShutdownFlag::new();
@@ -717,6 +733,12 @@ pub fn run_rps_battle_live(
     _rounds: u32,
     fps: u16,
 ) {
+    // CWE-150: sanitize at ingress; these names are echoed in the champion
+    // banner and handed to the joust renderer below.
+    let player_name = crate::sanitize::terminal_text_single_line(player_name);
+    let cpu_name = crate::sanitize::terminal_text_single_line(cpu_name);
+    let player_name = player_name.as_str();
+    let cpu_name = cpu_name.as_str();
     let _cursor_guard = forgum_platform::guards::CursorShowGuard::acquire().ok();
     let _alt_guard = forgum_platform::guards::AltScreenGuard::acquire().ok();
 
@@ -784,6 +806,11 @@ pub fn run_rps_battle(
     cpu_name: &str,
     preselected_choice: Option<RpsMove>,
 ) -> String {
+    // CWE-150: headless log is printed verbatim by callers; scrub names first.
+    let player_name = crate::sanitize::terminal_text_single_line(player_name);
+    let cpu_name = crate::sanitize::terminal_text_single_line(cpu_name);
+    let player_name = player_name.as_str();
+    let cpu_name = cpu_name.as_str();
     let mut rng = RpsRng::new();
     let p_move = preselected_choice.unwrap_or_else(|| rng.next_move());
     let c_move = rng.next_move();
@@ -902,6 +929,52 @@ mod tests {
         assert!(log.contains("PlayerOne"));
         assert!(log.contains("RobotOverlord"));
         assert!(log.contains("ROCK"));
+    }
+
+    #[test]
+    fn rps_arena_strips_terminal_injection_from_fighter_names() {
+        use crate::sanitize::test_helpers::{assert_no_osc52_payload, poisoned};
+        let evil = poisoned("Player");
+        let evil_cpu = poisoned("CPU");
+        let out = render_showdown_arena(
+            &evil,
+            &evil_cpu,
+            RpsMove::Rock,
+            RpsMove::Scissors,
+            RpsOutcome::PlayerWins,
+        );
+        assert_no_osc52_payload(&out);
+        assert!(!out.contains("RVZFU0FGRQ"), "OSC52 payload survived");
+        assert!(out.contains("Player"));
+    }
+
+    #[test]
+    fn rps_liquid_frame_strips_terminal_injection_from_fighter_names() {
+        use crate::sanitize::test_helpers::{assert_no_osc52_payload, poisoned};
+        let evil = poisoned("Hero");
+        let evil_cpu = poisoned("Nemesis");
+        let out = render_liquid_showdown_frame(
+            &evil,
+            &evil_cpu,
+            RpsMove::Paper,
+            RpsMove::Rock,
+            RpsOutcome::PlayerWins,
+            2.0,
+        );
+        assert_no_osc52_payload(&out);
+        assert!(!out.contains("RVZFU0FGRQ"), "OSC52 payload survived");
+        assert!(out.contains("Hero"));
+    }
+
+    #[test]
+    fn rps_headless_battle_strips_terminal_injection_from_fighter_names() {
+        use crate::sanitize::test_helpers::{assert_no_osc52_payload, poisoned};
+        let evil = poisoned("Challenger");
+        let evil_cpu = poisoned("Overlord");
+        let log = run_rps_battle(&evil, &evil_cpu, Some(RpsMove::Scissors));
+        assert_no_osc52_payload(&log);
+        assert!(!log.contains("RVZFU0FGRQ"), "OSC52 payload survived");
+        assert!(log.contains("Challenger"));
     }
 
     #[test]

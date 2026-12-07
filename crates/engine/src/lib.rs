@@ -49,6 +49,7 @@ pub mod render;
 pub mod renderer;
 pub mod rps;
 pub mod runner;
+pub mod sanitize;
 pub mod say;
 pub mod scenery;
 pub mod scheduler;
