@@ -147,6 +147,10 @@ commit. It will evolve — that's expected; keep the delta small and reviewed.
    with the kind recorded. Parent/child links on every card.
 5. **Status cron** — every 10 min (catch-up at session start) the reporter
    posts board state (agent, model, attempts, code churn) to the session.
+   **Completion-triggered too**: after every task completes, the orchestrator
+   fires the cron immediately (`cronjob_manage run`) so status is never more
+   than one task stale; the cron also maintains the board (promotes
+   dependency-ready cards when idle, flags stalls) — see its prompt.
 
 ### Question relay (human input loop)
 
