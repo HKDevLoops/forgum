@@ -94,6 +94,68 @@ pub fn find_cow_start_line(text: &str) -> usize {
     cow_start
 }
 
+/// Clamp a speech/thought bubble block's horizontal origin so the whole box
+/// stays inside the viewport (docs/ANIMATION_COMPARISON.md defect 1: during
+/// walk the bubble followed the mascot off the right edge and truncated
+/// mid-word). The mascot body keeps its own trajectory; only the bubble
+/// origin is clamped, and tail connectors are re-aimed by
+/// [`bubble_line_x_offset`] so they still point at the mascot head.
+#[must_use]
+pub(crate) fn clamped_bubble_x_offset(
+    x_off: i32,
+    bubble_width: usize,
+    viewport_width: usize,
+) -> i32 {
+    if bubble_width == 0 || viewport_width == 0 {
+        return x_off;
+    }
+    if bubble_width >= viewport_width {
+        // Bubble is (near-)full-width: pin it to the left edge; its width was
+        // already wrapped to the viewport by cow::wrap_bubble_for_width.
+        return 0;
+    }
+    x_off.clamp(0, (viewport_width - bubble_width) as i32)
+}
+
+/// Width in chars of the bubble block (lines before the cow art). The bubble
+/// box lines are uniform-width, so the max pre-cow line width is the box width.
+fn bubble_block_width(cow_text: &str, cow_start_line: usize) -> usize {
+    cow_text
+        .lines()
+        .take(cow_start_line)
+        .map(|l| l.chars().count())
+        .max()
+        .unwrap_or(0)
+}
+
+/// Horizontal origin for one pre-cow (bubble/tail) line. Box lines use the
+/// uniformly clamped [`clamped_bubble_x_offset`]; single-glyph tail
+/// connectors (`\`, `/`, `o`) keep pointing at the mascot head by placing the
+/// connector at its unclamped absolute column, clamped inside the bubble
+/// block and the viewport.
+fn bubble_line_x_offset(
+    line: &str,
+    x_off: i32,
+    bubble_x_off: i32,
+    bubble_width: usize,
+    viewport_width: usize,
+) -> i32 {
+    if bubble_width == 0 || viewport_width == 0 {
+        return x_off;
+    }
+    let trimmed = line.trim();
+    if trimmed != "\\" && trimmed != "/" && trimmed != "o" {
+        return bubble_x_off;
+    }
+    let Some(col) = line.find(|c: char| !c.is_whitespace()) else {
+        return bubble_x_off;
+    };
+    let col = col as i32;
+    let desired = x_off + col;
+    let hi = (bubble_x_off + bubble_width as i32 - 1).min(viewport_width as i32 - 1);
+    desired.clamp(bubble_x_off, hi.max(bubble_x_off)) - col
+}
+
 #[inline]
 pub(crate) fn is_eye_glyph(ch: char) -> bool {
     matches!(
@@ -1454,6 +1516,12 @@ impl Effect for WalkEffect {
         let y_off = self.body.screen_y_interpolated(alpha);
         let sub_x = self.body.subcell_offset_x(alpha);
 
+        // Bubble viewport clamp: the bubble follows the mascot but its box
+        // must always fit fully inside the framebuffer width (never truncate
+        // mid-word at the right edge).
+        let bubble_w = bubble_block_width(&self.cow_text, self.cow_start_line);
+        let bubble_x_off = clamped_bubble_x_offset(x_off, bubble_w, fb.width);
+
         let mut y = 0usize;
         for_each_line(&self.cow_text, &self.line_offsets, |line| {
             let line = line.trim_end_matches(['\r', '\n']);
@@ -1461,10 +1529,12 @@ impl Effect for WalkEffect {
             // Bounding hull for occlusion masking (zero-allocation scan)
             let hull = find_line_hull(line);
 
-            // Speech/thought bubble: shifts synchronously with the walking mascot
+            // Speech/thought bubble: shifts with the walking mascot, clamped on-screen
             if y < self.cow_start_line {
+                let line_x_off =
+                    bubble_line_x_offset(line, x_off, bubble_x_off, bubble_w, fb.width);
                 for (x, ch) in line.chars().enumerate() {
-                    let xi = x as i32 + x_off;
+                    let xi = x as i32 + line_x_off;
                     let yi = y as i32 + y_off;
                     if yi >= 0 && xi >= 0 {
                         let uxi = xi as usize;
@@ -2296,6 +2366,10 @@ impl Effect for FlyEffect {
         let x_off = self.body.screen_x_interpolated(alpha);
         let sub_x = self.body.subcell_offset_x(alpha);
 
+        // Bubble viewport clamp: same right-edge guarantee as WalkEffect.
+        let bubble_w = bubble_block_width(&self.cow_text, self.cow_start_line);
+        let bubble_x_off = clamped_bubble_x_offset(x_off, bubble_w, fb.width);
+
         let mut y = 0usize;
         for_each_line(&self.cow_text, &self.line_offsets, |line| {
             let line = line.trim_end_matches(['\r', '\n']);
@@ -2304,10 +2378,12 @@ impl Effect for FlyEffect {
             }
             let hull = find_line_hull(line);
 
-            // Speech/thought bubble: shifts synchronously with moving creature
+            // Speech/thought bubble: shifts with the moving creature, clamped on-screen
             if y < self.cow_start_line {
+                let line_x_off =
+                    bubble_line_x_offset(line, x_off, bubble_x_off, bubble_w, fb.width);
                 for (x, ch) in line.chars().enumerate() {
-                    let xi = x as i32 + x_off;
+                    let xi = x as i32 + line_x_off;
                     if xi >= 0 && (xi as usize) < fb.width {
                         let uxi = xi as usize;
                         let cell_fg = resolve_bubble_cell_fg(ch);
@@ -4637,9 +4713,10 @@ mod tests {
         let legs_a: Vec<char> = (0..fb_a.width).map(|x| fb_a.get(x, last_row).ch).collect();
         let legs_b: Vec<char> = (0..fb_b.width).map(|x| fb_b.get(x, last_row).ch).collect();
 
-        // Only the five authentic limb strokes are permitted during articulation.
-        let has_leg_chars =
-            |v: &[char]| v.iter().any(|c| matches!(c, '|' | '/' | '\\' | ')' | '('));
+        // Only the eight authentic stage strokes are permitted during articulation
+        // (see articulated_leg_glyph: strike/land/stance/pushoff/lift/swing/reach).
+        let is_leg = |c: &char| matches!(c, '|' | '/' | '\\' | ')' | '(' | '!' | '_' | '>' | '<');
+        let has_leg_chars = |v: &[char]| v.iter().any(|c| is_leg(c));
         assert!(
             has_leg_chars(&legs_a),
             "walk t=0.25 must have authentic leg chars: {legs_a:?}"
@@ -4650,14 +4727,8 @@ mod tests {
         );
 
         // The mascot physically translates across the screen between t=0.25 and t=0.75
-        let pos_a = legs_a
-            .iter()
-            .position(|c| matches!(c, '|' | '/' | '\\' | ')' | '('))
-            .unwrap();
-        let pos_b = legs_b
-            .iter()
-            .position(|c| matches!(c, '|' | '/' | '\\' | ')' | '('))
-            .unwrap();
+        let pos_a = legs_a.iter().position(is_leg).unwrap();
+        let pos_b = legs_b.iter().position(is_leg).unwrap();
         assert_ne!(
             pos_a, pos_b,
             "walk mascot must translate across columns between t=0.25 and t=0.75"
@@ -5677,6 +5748,117 @@ mod tests {
                 "{effect_name}: bubble text at ({},1) must be 'F' at t=0.5",
                 2 + x_shift
             );
+        }
+    }
+
+    #[test]
+    fn clamped_bubble_x_offset_keeps_box_inside_viewport() {
+        // No overflow: origin unchanged.
+        assert_eq!(clamped_bubble_x_offset(5, 20, 80), 5);
+        assert_eq!(clamped_bubble_x_offset(60, 20, 80), 60);
+        // Right-edge overflow: origin clamped so the box ends at the edge.
+        assert_eq!(clamped_bubble_x_offset(70, 20, 80), 60);
+        assert_eq!(clamped_bubble_x_offset(1000, 20, 80), 60);
+        // Wrap-in from the left: clamped to 0.
+        assert_eq!(clamped_bubble_x_offset(-10, 20, 80), 0);
+        // Full-width / wider-than-viewport bubble: pinned to the left edge.
+        assert_eq!(clamped_bubble_x_offset(30, 80, 80), 0);
+        assert_eq!(clamped_bubble_x_offset(30, 100, 80), 0);
+        // Degenerate guards pass the origin through untouched.
+        assert_eq!(clamped_bubble_x_offset(7, 0, 80), 7);
+        assert_eq!(clamped_bubble_x_offset(7, 20, 0), 7);
+    }
+
+    #[test]
+    fn walk_at_right_edge_keeps_bubble_fully_in_bounds() {
+        // ANIMATION_COMPARISON defect 1: during walk the bubble followed the
+        // mascot off the right edge and truncated mid-word. At every
+        // right-edge (and wrap-in) body position the complete bubble box
+        // must render inside the framebuffer.
+        let cow_raw =
+            "   ^__^\n   (oo)\\_______\n   (__)\\       )\\/\\\n       ||----w |\n       ||     ||";
+        let msg = "The cow that walks to the edge";
+        let dna = CowDna::default();
+        for is_thought in [false, true] {
+            let scene =
+                crate::cow::compose_scene_with_mode_for_size(cow_raw, msg, is_thought, 40, 24);
+            let cow_start = find_cow_start_line(&scene);
+            assert!(cow_start > 0, "scene must contain a bubble: {scene:?}");
+            let bubble_lines: Vec<&str> = scene.lines().take(cow_start).collect();
+            for body_x in [-5.0f32, 30.0, 36.0, 40.0, 44.0] {
+                let mut effect = WalkEffect::new(scene.clone(), &dna, 0, "static".to_string());
+                effect.body.x = body_x;
+                effect.body.prev_x = body_x;
+                effect.body.y = 0.0;
+                effect.body.prev_y = 0.0;
+                let mut fb = FrameBuffer::new(40, 24);
+                effect.render(&mut fb, 0.0);
+                fb.swap();
+                for (row, expected) in bubble_lines.iter().enumerate() {
+                    let rendered: String = (0..fb.width).map(|x| fb.get(x, row).ch).collect();
+                    assert_eq!(
+                        rendered.trim(),
+                        expected.trim(),
+                        "is_thought={is_thought} body_x={body_x} bubble row {row} \
+                         must render complete and unclipped: {rendered:?} vs {expected:?}"
+                    );
+                    if !expected.trim().is_empty() {
+                        let last = rendered
+                            .rfind(|c: char| c != ' ')
+                            .expect("non-empty bubble row must render non-empty");
+                        assert!(
+                            last < fb.width,
+                            "is_thought={is_thought} body_x={body_x} bubble row {row} \
+                             ends outside the viewport at col {last}"
+                        );
+                    }
+                }
+                let bubble_text: String = (0..cow_start)
+                    .map(|y| {
+                        let row: String = (0..fb.width).map(|x| fb.get(x, y).ch).collect();
+                        format!("{row}\n")
+                    })
+                    .collect();
+                for word in msg.split_whitespace() {
+                    assert!(
+                        bubble_text.contains(word),
+                        "is_thought={is_thought} body_x={body_x} bubble lost word \
+                         {word:?}: {bubble_text:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fly_at_right_edge_keeps_bubble_fully_in_bounds() {
+        // Same viewport guarantee for the other body-synced bubble path.
+        let cow_raw =
+            "   ^__^\n   (oo)\\_______\n   (__)\\       )\\/\\\n       ||----w |\n       ||     ||";
+        let msg = "The cow that walks to the edge";
+        let dna = CowDna::default();
+        let scene = crate::cow::compose_scene_with_mode_for_size(cow_raw, msg, false, 40, 24);
+        let cow_start = find_cow_start_line(&scene);
+        assert!(cow_start > 0, "scene must contain a bubble: {scene:?}");
+        let bubble_lines: Vec<&str> = scene.lines().take(cow_start).collect();
+        for body_x in [36.0f32, 44.0] {
+            let mut effect = FlyEffect::new(scene.clone(), &dna, 0, "static".to_string());
+            effect.body.x = body_x;
+            effect.body.prev_x = body_x;
+            effect.body.y = 0.0;
+            effect.body.prev_y = 0.0;
+            let mut fb = FrameBuffer::new(40, 24);
+            effect.render(&mut fb, 0.0);
+            fb.swap();
+            for (row, expected) in bubble_lines.iter().enumerate() {
+                let rendered: String = (0..fb.width).map(|x| fb.get(x, row).ch).collect();
+                assert_eq!(
+                    rendered.trim(),
+                    expected.trim(),
+                    "body_x={body_x} fly bubble row {row} must render complete \
+                     and unclipped: {rendered:?} vs {expected:?}"
+                );
+            }
         }
     }
 

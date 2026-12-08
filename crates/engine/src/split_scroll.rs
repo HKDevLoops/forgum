@@ -315,6 +315,19 @@ impl SplitOverlayGuard {
         self.state == SplitOverlayState::Active
     }
 
+    /// Buffered form of [`Self::should_render`] for presenter mode (R-4):
+    /// margin resets/re-asserts and clears are appended to `buf` instead of
+    /// being written (and flushed) straight to the tty, so the caller can
+    /// splice them into the single-writer DEC 2026 frame prefix — exactly
+    /// one DEC pair per frame, overlay writes inside it. State transitions
+    /// and the return value are identical to `should_render`; when it
+    /// returns `false` the bytes in `buf` (a suspend transition's margin
+    /// reset) still must be emitted by the caller, e.g. as a prefix-only
+    /// presenter frame.
+    pub fn should_render_buffered(&mut self, buf: &mut Vec<u8>) -> bool {
+        self.should_render(buf)
+    }
+
     /// Returns `true` once if the guard just transitioned from `Suspended` to `Active`,
     /// indicating that the caller should perform a full damage repaint.
     pub fn take_just_resumed(&mut self) -> bool {
@@ -456,5 +469,62 @@ mod tests {
         config.split_mode = Some("bounded".into());
         let (cols, _) = compute_reserved_dimensions_with_cols(120, 40, 10, 30, &config);
         assert_eq!(cols, 34);
+    }
+
+    #[test]
+    fn split_overlay_writes_buffer_inside_presenter_frame() {
+        // R-4: on a Suspended -> Active transition the guard's margin
+        // re-assert + clears must land INSIDE the presenter's single DEC
+        // 2026 pair (via the frame prefix), never written before it.
+        // A `None` parent pid is always "shell in foreground", so the
+        // transition is deterministic on every platform.
+        let mut guard = SplitOverlayGuard::new(None, 11, 24, 10);
+        guard.state = SplitOverlayState::Suspended;
+        guard.force_check();
+
+        let mut prefix: Vec<u8> = Vec::new();
+        assert!(guard.should_render_buffered(&mut prefix));
+        assert_eq!(guard.state, SplitOverlayState::Active);
+        let margins: &[u8] = b"\x1b[11;24r";
+        assert!(
+            prefix.windows(margins.len()).any(|w| w == margins),
+            "buffered guard writes must re-assert DECSTBM margins: {prefix:?}"
+        );
+        assert!(
+            !prefix
+                .windows(b"\x1b[?2026h".len())
+                .any(|w| w == b"\x1b[?2026h"),
+            "guard bytes must not carry DEC markers of their own"
+        );
+
+        use crate::framebuffer::{Cell as FbCell, Color, FrameBuffer};
+        use crate::renderer::Dec2026Presenter;
+        let mut fb = FrameBuffer::new(10, 5);
+        let _ = fb.set(1, 1, FbCell::new('X', Color::WHITE));
+        let mut out: Vec<u8> = Vec::new();
+        Dec2026Presenter::new()
+            .present_frame(&mut out, &prefix, &fb.back, fb.cols(), &[(1, 1)])
+            .unwrap();
+        let s = String::from_utf8(out).unwrap();
+        assert!(
+            s.starts_with("\x1b[?2026h\x1b7\x1b[?6l\x1b[11;24r"),
+            "overlay writes inside the DEC pair, right after begin: {s}"
+        );
+        assert!(s.ends_with("\x1b[?2026l"), "frame closes DEC sync: {s}");
+        assert_eq!(
+            s.matches("\x1b[?2026h").count(),
+            1,
+            "exactly one begin: {s}"
+        );
+        assert_eq!(s.matches("\x1b[?2026l").count(), 1, "exactly one end: {s}");
+        assert!(s.contains('X'), "damage follows the overlay prefix: {s}");
+        assert!(guard.take_just_resumed(), "resume signals full repaint");
+
+        // Steady-state Active guard buffers nothing.
+        let mut steady = SplitOverlayGuard::new(None, 11, 24, 10);
+        steady.force_check();
+        let mut empty: Vec<u8> = Vec::new();
+        assert!(steady.should_render_buffered(&mut empty));
+        assert!(empty.is_empty());
     }
 }

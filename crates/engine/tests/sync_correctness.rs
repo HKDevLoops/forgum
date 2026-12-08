@@ -1,16 +1,18 @@
 //! Integration test: DEC 2026 synchronized-update correctness (task D).
 //!
-//! The render loops emit the sync `begin`/`end` sequences ONLY when the
-//! `synchronized-update` feature is enabled (gated via the `cfg!` macro in
-//! `render.rs`, never a `#[cfg]` attribute). `SyncGuard` is private and wraps
-//! the per-frame damage so it ALWAYS emits `end_sync` on drop — even on panic.
+//! The `Dec2026Presenter` is auto-enabled at runtime by the platform
+//! DECRQM probe (bounded 100 ms) plus multiplexer-env evidence — the
+//! `synchronized-update` feature below is only a compatibility marker and
+//! no longer gates sync, so the shipped default build can sync whenever
+//! the probe supports it. `SyncGuard` (private) wraps the per-frame
+//! damage so it ALWAYS emits `end_sync` on drop — even on panic.
 //!
 //! We can't easily drive the private render loop without a tty, so we test the
-//! public surface: the feature is OFF by default, the sync sequences are
-//! correct/non-empty, and `render_damage` is idempotent on empty damage.
-//!
-//! The feature-gated wrap itself is covered in CI by:
-//! `cargo test --features forgum-engine/synchronized-update`
+//! public surface: the sync sequences are correct/non-empty, and
+//! `render_damage` is idempotent on empty damage. The probe parser,
+//! auto-enable decision, and overlay-inside-frame behavior are covered by
+//! unit tests in `forgum-platform` (`terminal`) and `forgum-engine`
+//! (`split_scroll`).
 
 use forgum_engine::framebuffer::{Cell, Color, FrameBuffer};
 use forgum_engine::renderer::{AnsiRenderer, Renderer};

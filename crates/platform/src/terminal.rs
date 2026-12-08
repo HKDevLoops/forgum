@@ -1146,6 +1146,359 @@ pub fn terminal_supports_sync() -> bool {
     detect_sync_support()
 }
 
+/// Outcome of probing DEC Mode 2026 synchronized output via DECRQM
+/// (`CSI ?2026 $p` → `CSI ?2026 ; Pv $y`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dec2026ProbeResult {
+    /// Terminal answered Pv=1 or Pv=2 (mode set or reset): DEC 2026 supported.
+    Supported,
+    /// Terminal answered Pv=0 (or any value other than 1/2), or the bytes
+    /// received by the deadline contained no framed DECRQM response.
+    Unsupported,
+    /// No response bytes arrived before the deadline (dead/slow terminal).
+    Timeout,
+}
+
+impl Dec2026ProbeResult {
+    #[must_use]
+    pub const fn is_supported(self) -> bool {
+        matches!(self, Self::Supported)
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Supported => "supported",
+            Self::Unsupported => "unsupported",
+            Self::Timeout => "timeout",
+        }
+    }
+}
+
+/// Startup budget for the DECRQM probe. Kept short so a dead terminal can
+/// never block startup: expiry is treated as "unsupported" and the legacy
+/// presenter path is used silently.
+pub const DEC2026_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// DECRQM request for private Mode 2026: `CSI ? 2026 $ p`.
+pub const DECRQM_2026_QUERY: &[u8] = b"\x1b[?2026$p";
+
+/// Scan `bytes` for the first framed DECRQM response to Mode 2026:
+/// `ESC [ ? 2026 ; <digit> $ y` (the `$p` terminator is also accepted for
+/// terminals that echo the request form). Returns `None` until a complete
+/// framed sequence has been seen — trailing garbage is ignored, but an
+/// unframed digit alone never counts as a response.
+fn scan_decrqm_2026_response(bytes: &[u8]) -> Option<Dec2026ProbeResult> {
+    const PREFIX: &[u8] = b"\x1b[?2026;";
+    if bytes.len() < PREFIX.len() + 3 {
+        return None;
+    }
+    // First complete framed sequence wins; Pv 1/2 = supported, anything
+    // else (0 = not implemented, other values) is conservatively unsupported.
+    for start in 0..=(bytes.len() - PREFIX.len() - 3) {
+        if &bytes[start..start + PREFIX.len()] != PREFIX {
+            continue;
+        }
+        let digit = bytes[start + PREFIX.len()];
+        let dollar = bytes[start + PREFIX.len() + 1];
+        let final_byte = bytes[start + PREFIX.len() + 2];
+        if dollar == b'$' && (final_byte == b'y' || final_byte == b'p') {
+            return Some(match digit {
+                b'1' | b'2' => Dec2026ProbeResult::Supported,
+                _ => Dec2026ProbeResult::Unsupported,
+            });
+        }
+    }
+    None
+}
+
+/// Parse a (possibly streamed) DECRQM Mode 2026 response buffer.
+///
+/// Pv=1/2 → [`Dec2026ProbeResult::Supported`]; Pv=0 (or any other framed
+/// value), empty input, incomplete sequences, and plain garbage →
+/// [`Dec2026ProbeResult::Unsupported`]. Pure and allocation-free so the
+/// probe loop can call it on every chunk until the deadline.
+#[must_use]
+pub fn parse_decrqm_2026_response(bytes: &[u8]) -> Dec2026ProbeResult {
+    scan_decrqm_2026_response(bytes).unwrap_or(Dec2026ProbeResult::Unsupported)
+}
+
+/// Multiplexer environment evidence relevant to DEC 2026 sync.
+///
+/// tmux gained native Mode 2026 support only after 3.6a and Zellij has no
+/// DCS passthrough, so inside either multiplexer the probe answer alone is
+/// not trusted: sync stays off unless passthrough is positively evidenced.
+/// The environment cannot prove a tmux version, hence the conservative
+/// default — an explicit `FORGUM_TMUX_PASSTHROUGH=1`-style opt-in (or the
+/// generic `TMUX_PASSTHROUGH`) is the evidence that re-enables it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MuxSyncEvidence {
+    pub in_tmux: bool,
+    pub in_zellij: bool,
+    pub tmux_passthrough: bool,
+    pub zellij_passthrough: bool,
+}
+
+impl MuxSyncEvidence {
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self::from_vars(|key| std::env::var(key).ok())
+    }
+
+    /// Build evidence from an injected variable lookup (pure; unit-testable
+    /// without mutating the process environment).
+    #[must_use]
+    pub fn from_vars<F>(get: F) -> Self
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let present = |key: &str| get(key).is_some_and(|v| !v.is_empty());
+        let truthy = |key: &str| {
+            get(key).is_some_and(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+        };
+        Self {
+            in_tmux: present("TMUX"),
+            in_zellij: present("ZELLIJ")
+                || present("ZELLIJ_SESSION_NAME")
+                || present("ZELLIJ_PANE_ID"),
+            tmux_passthrough: truthy("FORGUM_TMUX_PASSTHROUGH") || truthy("TMUX_PASSTHROUGH"),
+            zellij_passthrough: truthy("FORGUM_ZELLIJ_PASSTHROUGH") || truthy("ZELLIJ_PASSTHROUGH"),
+        }
+    }
+
+    /// Whether the multiplexer evidence blocks DEC 2026 presenter use even
+    /// when the probe answered "supported".
+    #[must_use]
+    pub const fn blocks_sync(self) -> bool {
+        (self.in_tmux && !self.tmux_passthrough) || (self.in_zellij && !self.zellij_passthrough)
+    }
+}
+
+/// Pure auto-enable decision: the presenter is enabled iff the DECRQM probe
+/// supported DEC 2026 *and* the multiplexer evidence does not block it.
+/// Timeout/unsupported never enable (legacy path is the fallback).
+#[must_use]
+pub const fn dec2026_presenter_should_enable(
+    probe: Dec2026ProbeResult,
+    env: MuxSyncEvidence,
+) -> bool {
+    probe.is_supported() && !env.blocks_sync()
+}
+
+static DEC2026_PROBE: OnceLock<Dec2026ProbeResult> = OnceLock::new();
+
+/// Process-cached DECRQM probe result (the probe runs at most once per
+/// process, no matter how many render loops start renderers).
+#[must_use]
+pub fn probe_dec2026_sync_cached() -> Dec2026ProbeResult {
+    *DEC2026_PROBE.get_or_init(|| probe_dec2026_sync(DEC2026_PROBE_TIMEOUT))
+}
+
+/// Auto-enable decision for the live environment: cached probe + current
+/// multiplexer evidence.
+#[must_use]
+pub fn dec2026_presenter_should_enable_current() -> bool {
+    dec2026_presenter_should_enable(probe_dec2026_sync_cached(), MuxSyncEvidence::from_env())
+}
+
+/// Probe DEC 2026 support with a bounded DECRQM round-trip.
+///
+/// Safety contract (never blocks startup on a dead terminal):
+/// - No-op (→ `Unsupported`, zero bytes written) unless both stdin and
+///   stdout are ttys and `TERM` is not `dumb` — piped output, test
+///   harnesses, and detached daemons are never polluted or read from.
+/// - The terminal is put into a raw-ish input mode for the probe window
+///   only, restoring the *exact* saved termios/console mode on drop
+///   (an already-raw caller therefore sees no mode change net-net).
+/// - At most `timeout` is spent waiting; expiry with no bytes is
+///   [`Dec2026ProbeResult::Timeout`], garbage without a framed response
+///   is [`Dec2026ProbeResult::Unsupported`].
+pub fn probe_dec2026_sync(timeout: std::time::Duration) -> Dec2026ProbeResult {
+    use std::io::Write as _;
+    use std::time::Instant;
+
+    if timeout.is_zero() || !is_stdout_tty() || !is_stdin_tty() {
+        return Dec2026ProbeResult::Unsupported;
+    }
+    if std::env::var("TERM")
+        .map(|t| t.eq_ignore_ascii_case("dumb"))
+        .unwrap_or(false)
+    {
+        return Dec2026ProbeResult::Unsupported;
+    }
+    let Some(_mode) = ProbeInputMode::acquire() else {
+        return Dec2026ProbeResult::Unsupported;
+    };
+    {
+        let mut stdout = std::io::stdout().lock();
+        if stdout.write_all(DECRQM_2026_QUERY).is_err() || stdout.flush().is_err() {
+            return Dec2026ProbeResult::Unsupported;
+        }
+    }
+    let deadline = Instant::now() + timeout;
+    let mut accumulated: Vec<u8> = Vec::with_capacity(64);
+    loop {
+        if let Some(result) = scan_decrqm_2026_response(&accumulated) {
+            return result;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || !stdin_readable_within(remaining) {
+            break;
+        }
+        let mut buf = [0u8; 64];
+        match std::io::Read::read(&mut std::io::stdin().lock(), &mut buf) {
+            Ok(0) => std::thread::sleep(std::time::Duration::from_millis(1)),
+            Ok(n) => {
+                accumulated.extend_from_slice(&buf[..n]);
+                // A genuine DECRQM reply is a handful of bytes; cap the
+                // accumulation so a chatty input stream cannot grow it.
+                if accumulated.len() > 1024 {
+                    accumulated.drain(..512);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    if let Some(result) = scan_decrqm_2026_response(&accumulated) {
+        return result;
+    }
+    if accumulated.is_empty() {
+        Dec2026ProbeResult::Timeout
+    } else {
+        Dec2026ProbeResult::Unsupported
+    }
+}
+
+/// Raw-ish stdin mode held only for the probe window; restores the exact
+/// saved mode on drop.
+#[cfg(unix)]
+struct ProbeInputMode {
+    saved: libc::termios,
+}
+
+#[cfg(unix)]
+impl ProbeInputMode {
+    #[allow(unsafe_code)]
+    fn acquire() -> Option<Self> {
+        use std::os::unix::io::AsRawFd;
+        let fd = std::io::stdin().as_raw_fd();
+        let mut saved: libc::termios = unsafe { std::mem::zeroed() };
+        if unsafe { libc::tcgetattr(fd, &mut saved) } != 0 {
+            return None;
+        }
+        let mut raw = saved;
+        raw.c_iflag &= !(libc::BRKINT | libc::ICRNL | libc::INPCK | libc::ISTRIP | libc::IXON);
+        raw.c_oflag &= !libc::OPOST;
+        raw.c_cflag |= libc::CS8;
+        raw.c_lflag &= !(libc::ECHO | libc::ICANON | libc::IEXTEN | libc::ISIG);
+        raw.c_cc[libc::VMIN] = 0;
+        raw.c_cc[libc::VTIME] = 1;
+        if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw) } != 0 {
+            return None;
+        }
+        Some(Self { saved })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ProbeInputMode {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd;
+        let fd = std::io::stdin().as_raw_fd();
+        unsafe {
+            libc::tcsetattr(fd, libc::TCSANOW, &self.saved);
+        }
+    }
+}
+
+#[cfg(windows)]
+struct ProbeInputMode {
+    saved_mode: u32,
+}
+
+#[cfg(windows)]
+impl ProbeInputMode {
+    #[allow(unsafe_code)]
+    fn acquire() -> Option<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Console::{
+            GetConsoleMode, SetConsoleMode, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT,
+            ENABLE_PROCESSED_INPUT, ENABLE_VIRTUAL_TERMINAL_INPUT,
+        };
+        let handle = std::io::stdin().as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+        let mut saved_mode: u32 = 0;
+        if unsafe { GetConsoleMode(handle, &mut saved_mode) } == 0 {
+            return None;
+        }
+        let probe_mode = (saved_mode | ENABLE_VIRTUAL_TERMINAL_INPUT)
+            & !(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT);
+        if unsafe { SetConsoleMode(handle, probe_mode) } == 0 {
+            return None;
+        }
+        Some(Self { saved_mode })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ProbeInputMode {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Console::SetConsoleMode;
+        let handle = std::io::stdin().as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+        unsafe {
+            SetConsoleMode(handle, self.saved_mode);
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+struct ProbeInputMode;
+
+#[cfg(not(any(unix, windows)))]
+impl ProbeInputMode {
+    fn acquire() -> Option<Self> {
+        None
+    }
+}
+
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn stdin_readable_within(timeout: std::time::Duration) -> bool {
+    use std::os::unix::io::AsRawFd;
+    let fd = std::io::stdin().as_raw_fd();
+    let mut pfd = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
+    let ret = unsafe { libc::poll(&mut pfd, 1, ms) };
+    ret > 0 && (pfd.revents & libc::POLLIN) != 0
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn stdin_readable_within(timeout: std::time::Duration) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    let handle = std::io::stdin().as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+    let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
+    // WAIT_OBJECT_0 (signalled) is 0.
+    unsafe { WaitForSingleObject(handle, ms) == 0 }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn stdin_readable_within(_timeout: std::time::Duration) -> bool {
+    false
+}
+
 /// Return the row reserved for the prompt. The engine never writes to rows
 /// at or below this index in background mode.
 #[must_use]
@@ -1598,5 +1951,137 @@ mod tests {
         // 15x15 micro pane: visual AR = 15 / (2 * 15) = 0.5 (NarrowVertical)
         let micro_15x15 = AspectRatioFormat::from_dimensions(15, 15);
         assert_eq!(micro_15x15, AspectRatioFormat::NarrowVertical);
+    }
+
+    #[test]
+    fn decrqm_parser_supported_values_1_and_2() {
+        assert_eq!(
+            parse_decrqm_2026_response(b"\x1b[?2026;1$y"),
+            Dec2026ProbeResult::Supported
+        );
+        assert_eq!(
+            parse_decrqm_2026_response(b"\x1b[?2026;2$y"),
+            Dec2026ProbeResult::Supported
+        );
+        // Leading keystroke garbage before the framed reply is skipped.
+        assert_eq!(
+            parse_decrqm_2026_response(b"ab\x1b[?2026;1$y"),
+            Dec2026ProbeResult::Supported
+        );
+    }
+
+    #[test]
+    fn decrqm_parser_unsupported_zero_and_garbage() {
+        assert_eq!(
+            parse_decrqm_2026_response(b"\x1b[?2026;0$y"),
+            Dec2026ProbeResult::Unsupported
+        );
+        // Empty (timeout-shaped), incomplete, unframed, and plain garbage
+        // input never count as support.
+        for garbage in [
+            &b""[..],
+            b"hello",
+            b"\x1b[?2026;",
+            b"\x1b[?2026;1",
+            b"\x1b[?2026$ybad",
+            b"1",
+        ] {
+            assert_eq!(
+                parse_decrqm_2026_response(garbage),
+                Dec2026ProbeResult::Unsupported,
+                "garbage input must be unsupported: {garbage:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dec2026_presenter_decision_is_pure_probe_plus_env() {
+        let none = MuxSyncEvidence::default();
+        let tmux = MuxSyncEvidence {
+            in_tmux: true,
+            ..MuxSyncEvidence::default()
+        };
+        let zellij = MuxSyncEvidence {
+            in_zellij: true,
+            ..MuxSyncEvidence::default()
+        };
+        // Supported + no blocking mux => enable.
+        assert!(dec2026_presenter_should_enable(
+            Dec2026ProbeResult::Supported,
+            none
+        ));
+        // Inside tmux/zellij without passthrough evidence => never enable,
+        // even when the probe answered supported (conservative env gate).
+        assert!(!dec2026_presenter_should_enable(
+            Dec2026ProbeResult::Supported,
+            tmux
+        ));
+        assert!(!dec2026_presenter_should_enable(
+            Dec2026ProbeResult::Supported,
+            zellij
+        ));
+        // Positive passthrough evidence lifts the mux block.
+        assert!(dec2026_presenter_should_enable(
+            Dec2026ProbeResult::Supported,
+            MuxSyncEvidence {
+                tmux_passthrough: true,
+                ..tmux
+            }
+        ));
+        assert!(dec2026_presenter_should_enable(
+            Dec2026ProbeResult::Supported,
+            MuxSyncEvidence {
+                zellij_passthrough: true,
+                ..zellij
+            }
+        ));
+        // Unsupported / Timeout never enable, mux or not.
+        for probe in [Dec2026ProbeResult::Unsupported, Dec2026ProbeResult::Timeout] {
+            assert!(!dec2026_presenter_should_enable(probe, none));
+            assert!(!dec2026_presenter_should_enable(probe, tmux));
+        }
+    }
+
+    #[test]
+    fn mux_sync_evidence_from_vars() {
+        let from_pairs = |pairs: &[(&str, &str)]| {
+            MuxSyncEvidence::from_vars(|key| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| (*v).to_string())
+            })
+        };
+        let tmux = from_pairs(&[("TMUX", "/tmp/tmux-1000/default,1,0")]);
+        assert!(tmux.in_tmux && tmux.blocks_sync());
+        let tmux_pt = from_pairs(&[
+            ("TMUX", "/tmp/tmux-1000/default,1,0"),
+            ("FORGUM_TMUX_PASSTHROUGH", "1"),
+        ]);
+        assert!(tmux_pt.in_tmux && tmux_pt.tmux_passthrough && !tmux_pt.blocks_sync());
+        let zellij = from_pairs(&[("ZELLIJ_SESSION_NAME", "main")]);
+        assert!(zellij.in_zellij && zellij.blocks_sync());
+        assert_eq!(from_pairs(&[]), MuxSyncEvidence::default());
+    }
+
+    #[test]
+    fn dec2026_probe_timeout_budget_is_short() {
+        assert_eq!(DEC2026_PROBE_TIMEOUT, std::time::Duration::from_millis(100));
+        assert_eq!(DECRQM_2026_QUERY, b"\x1b[?2026$p");
+    }
+
+    #[test]
+    fn dec2026_probe_bails_without_tty_and_never_blocks() {
+        let start = std::time::Instant::now();
+        let result = probe_dec2026_sync(std::time::Duration::from_millis(10));
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "probe must never block startup"
+        );
+        if !is_stdout_tty() || !is_stdin_tty() {
+            // Piped harness: zero bytes are written or read; the result is
+            // a silent Unsupported (legacy fallback), never a hang.
+            assert_eq!(result, Dec2026ProbeResult::Unsupported);
+        }
     }
 }

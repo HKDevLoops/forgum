@@ -141,3 +141,23 @@ re-probed per frame, and the frame governor could replay up to ~30 fixed
   presenter is promoted).
 - No new glyph families, no config-schema changes, <100 MB RSS preserved
   (bounded buffers only), no version/commit/tag actions.
+
+### Update (2026-12-08): runtime DECRQM probe supersedes the feature gate
+
+- **Necessary?** Yes (R-5/R-4): the shipped default build could never sync,
+  and split-overlay guard writes landed outside the DEC frame, tearing
+  split mode. **Best way:** a 100 ms bounded DECRQM probe
+  (`CSI ?2026 $p`, Pv 1/2 = supported) in `forgum-platform` — the only
+  crate allowed `#[cfg]`/termios — cached once per process, combined with
+  multiplexer env evidence (tmux/zellij without passthrough evidence
+  blocks) in a pure decision function; guard writes are buffered into the
+  presenter prefix. Alternatives rejected: env heuristics alone (stale,
+  no multiplexer-version truth) and adding the feature to `default`
+  (`--no-default-features` builds would darken; heuristic false positives
+  would sync blindly). **Only way?** No — but it is the smallest
+  authoritative gate: timeout/garbage/non-tty all fall back silently to
+  the byte-identical legacy path, exactly one DEC pair per frame in all
+  modes, and the `synchronized-update` feature is retained only as a
+  compatibility marker (no longer a gate).
+- `forgum doctor` gains a capabilities line: DECRQM probe result,
+  presenter auto-enable decision, and graphics-protocol detection.

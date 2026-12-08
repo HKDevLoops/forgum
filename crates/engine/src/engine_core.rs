@@ -1383,26 +1383,26 @@ fn resolve_subcell_mode(config: &SceneConfig) -> crate::framebuffer::SubCellMode
 
 /// Whether the single-writer DEC 2026 presenter should handle frames.
 ///
-/// Phase 1 gate (all must hold, evaluated once at `RenderState`
-/// construction — never per frame):
-/// - the `synchronized-update` cargo feature is enabled (`cfg!`, keeping
-///   `engine/src` free of feature `#[cfg]` attributes per the CI grep);
-///   it is OFF in the default build, so the legacy write path below stays
-///   the byte-identical default until the presenter is verified;
-/// - not inside tmux (DEC markers must travel inside the DCS passthrough
-///   there; the presenter is ANSI-only in Phase 1);
-/// - the terminal is believed to honor DEC 2026 synchronized updates;
+/// Runtime gate (evaluated once at `RenderState` construction — never per
+/// frame), replacing the Phase 1 compile-time feature gate (R-5):
+/// - the platform DECRQM probe (`CSI ?2026 $p`, 100 ms bounded,
+///   process-cached) answered supported (Pv=1/2) — timeout, garbage, or a
+///   non-tty means unsupported and the legacy path below is used silently;
+/// - the multiplexer environment evidence does not block sync (inside
+///   tmux/zellij without passthrough evidence the presenter stays off);
 /// - no graphics (sixel/kitty) backend is in play, which keeps the
-///   `PlatformRendererAdapter` legacy selection intact. R-5: this uses
+///   `PlatformRendererAdapter` legacy selection intact. This uses
 ///   `graphics_renderer_available()` — the same protocol probe behind
 ///   `create_graphics_renderer()` — not the `TERM_PROGRAM` heuristic
 ///   (`detect_graphics_cap`), which disagreed with renderer selection
 ///   in both directions (silently replacing a probed graphics renderer
 ///   with plain ANSI, and excluding DEC-2026 terminals it misread).
+///
+/// The `synchronized-update` cargo feature is retained as a compatibility
+/// marker only; it no longer gates the presenter, so the shipped default
+/// build can sync on any terminal whose probe says supported.
 fn presenter_requested() -> bool {
-    cfg!(feature = "synchronized-update")
-        && !renderer::is_tmux()
-        && forgum_platform::terminal_supports_sync()
+    forgum_platform::dec2026_presenter_should_enable_current()
         && !forgum_platform::graphics_renderer_available()
 }
 
@@ -1421,8 +1421,9 @@ struct RenderState {
     split_scroll: bool,
     guard: Option<crate::split_scroll::SplitOverlayGuard>,
     /// Single-writer DEC 2026 presenter; `Some` only when
-    /// `presenter_requested()` held at construction. `None` (the default
-    /// build) keeps the legacy multi-write path byte-identical.
+    /// `presenter_requested()` held at construction (runtime DECRQM probe
+    /// + multiplexer evidence). `None` keeps the legacy multi-write path
+    /// byte-identical.
     presenter: Option<renderer::Dec2026Presenter>,
     /// Reused prefix buffer for presenter frames (resize/full-redraw
     /// clears, generated allocation-free into this Vec).
@@ -1551,11 +1552,14 @@ impl RenderState {
         }
     }
 
-    /// Build the presenter frame prefix (split-scroll resize clears,
-    /// banner resize clears, full-redraw clear) into the reused
+    /// Append the presenter frame prefix (split-scroll resize clears,
+    /// banner resize clears, full-redraw clear) to the reused
     /// `prefix_buf`, byte-equivalent to the legacy direct writes in
     /// `render_parts` but with no `format!` heap churn and no flushing:
-    /// the presenter emits prefix+damage in one write.
+    /// the presenter emits prefix+damage in one write. The caller clears
+    /// `prefix_buf` first and buffers the split-overlay guard's writes
+    /// into it ahead of this prefix, preserving the legacy byte order
+    /// (guard writes, then resize/full-redraw prefix) inside the frame.
     fn build_presenter_prefix(
         &mut self,
         dims_changed: bool,
@@ -1564,7 +1568,6 @@ impl RenderState {
         full_redraw: bool,
     ) {
         let _ = cols;
-        self.prefix_buf.clear();
 
         if dims_changed && self.is_overlay && self.split_scroll {
             let total_rows = forgum_platform::terminal_size().1 as usize;
@@ -1619,9 +1622,36 @@ impl RenderState {
         rows: usize,
         full_redraw: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        if let Some(ref mut guard) = self.guard {
-            if !guard.should_render(&mut self.out) {
-                return Ok(());
+        // Legacy path only: the split-overlay guard writes straight to
+        // the tty here (unchanged behavior). In presenter mode the guard
+        // is consulted inside the presenter branch below and its writes
+        // are buffered into the frame prefix instead (R-4).
+        if self.presenter.is_none() {
+            if let Some(ref mut guard) = self.guard {
+                if !guard.should_render(&mut self.out) {
+                    return Ok(());
+                }
+            }
+        }
+
+        // Presenter mode: consult the guard BEFORE the front-buffer resize
+        // (legacy order) and buffer its margin writes into this frame's
+        // prefix (R-4), so they travel inside the DEC pair, never before
+        // it. Returning early here — before `cols`/`rows` are consumed —
+        // preserves the legacy semantics that a resize which happened
+        // while suspended still triggers the resize prefix on resume.
+        if self.presenter.is_some() {
+            self.prefix_buf.clear();
+            if let Some(ref mut guard) = self.guard {
+                if !guard.should_render_buffered(&mut self.prefix_buf) {
+                    // Suspended (or just suspended): render no damage, but
+                    // still emit any buffered margin-reset bytes as a
+                    // prefix-only frame inside the single DEC pair. An
+                    // empty prefix is a silent no-op in the presenter.
+                    let presenter = self.presenter.as_mut().expect("presenter checked Some");
+                    presenter.present_frame(&mut self.out, &self.prefix_buf, cells, cols, &[])?;
+                    return Ok(());
+                }
             }
         }
 
@@ -1633,10 +1663,11 @@ impl RenderState {
             self.rows = rows;
         }
 
-        // Presenter path (Phase 1, feature-gated): the whole frame —
-        // resize/full-redraw prefix, DEC 2026 markers, ANSI damage — is
-        // emitted as one contiguous write. The legacy blocks below are
-        // intentionally untouched so the default build stays identical.
+        // Presenter path (runtime-probe-gated): the whole frame —
+        // split-guard writes, resize/full-redraw prefix, DEC 2026 markers,
+        // ANSI damage — is emitted as one contiguous write with exactly
+        // one DEC pair. The legacy blocks below are intentionally
+        // untouched for terminals where the probe did not enable sync.
         if self.presenter.is_some() {
             self.build_presenter_prefix(dims_changed, cols, rows, full_redraw);
             let just_resumed = self.guard.as_mut().is_some_and(|g| g.take_just_resumed());
@@ -1710,7 +1741,12 @@ impl RenderState {
         };
 
         if !active_damage.is_empty() {
-            let sync = forgum_platform::detect_sync_support();
+            // Exactly one DEC pair per frame in all modes: never wrap when
+            // the selected renderer already emits its own pair (this
+            // removes the legacy SyncAnsiRenderer double-wrap). Renderers
+            // that emit no markers keep the historical outer wrap.
+            let sync =
+                forgum_platform::detect_sync_support() && !self.renderer.emits_sync_markers();
             if sync {
                 let _ = self.out.write_all(b"\x1b[?2026h");
             }

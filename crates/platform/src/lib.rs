@@ -188,11 +188,13 @@ pub fn stdin_has_data() -> bool {
     }
 }
 pub use terminal::{
-    detect_capabilities, detect_graphics_cap, detect_remote_session, detect_sync_support,
-    detect_terminal_emulator, is_remote_session, is_stdin_tty, is_stdout_tty, is_wsl,
-    plan_native_split, terminal_size, terminal_supports_sync, AspectRatioFormat, ColorLevel,
-    GraphicsCaps, NativeSplitPlan, RemoteSessionType, SplitMode, TerminalCapabilities,
-    TerminalEmulator,
+    dec2026_presenter_should_enable, dec2026_presenter_should_enable_current, detect_capabilities,
+    detect_graphics_cap, detect_remote_session, detect_sync_support, detect_terminal_emulator,
+    is_remote_session, is_stdin_tty, is_stdout_tty, is_wsl, parse_decrqm_2026_response,
+    plan_native_split, probe_dec2026_sync, probe_dec2026_sync_cached, terminal_size,
+    terminal_supports_sync, AspectRatioFormat, ColorLevel, Dec2026ProbeResult, GraphicsCaps,
+    MuxSyncEvidence, NativeSplitPlan, RemoteSessionType, SplitMode, TerminalCapabilities,
+    TerminalEmulator, DEC2026_PROBE_TIMEOUT, DECRQM_2026_QUERY,
 };
 pub use terminal_theme::{
     apply_colorblind_transform, boost_saturation, calculate_luminance, detect_terminal_theme,

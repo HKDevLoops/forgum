@@ -962,6 +962,28 @@ pub fn default_cow_expanded(eyes: &str, tongue: &str, thoughts: &str) -> String 
 ///
 /// Returns the combined (bubble + cow) text ready for rendering.
 pub fn compose_scene_with_mode(cow_text: &str, bubble_text: &str, is_thought: bool) -> String {
+    let (term_w, term_h) = forgum_platform::terminal_size();
+    compose_scene_with_mode_for_size(
+        cow_text,
+        bubble_text,
+        is_thought,
+        term_w as usize,
+        term_h as usize,
+    )
+}
+
+/// Size-explicit variant of [`compose_scene_with_mode`]: the caller supplies
+/// the viewport size (e.g. the live framebuffer size) instead of probing the
+/// host terminal, so the bubble is wrapped to a known width. This keeps the
+/// bubble box fully inside a narrow viewport instead of truncating its text
+/// at the right edge.
+pub fn compose_scene_with_mode_for_size(
+    cow_text: &str,
+    bubble_text: &str,
+    is_thought: bool,
+    term_w: usize,
+    term_h: usize,
+) -> String {
     // CWE-150 boundary: cow art, bubble text, eyes and thoughts can all come
     // from CLI args, config files, fortune files, or IPC control messages.
     let clean_cow = crate::sanitize::terminal_text(cow_text);
@@ -973,13 +995,12 @@ pub fn compose_scene_with_mode(cow_text: &str, bubble_text: &str, is_thought: bo
         return cow_text.to_string();
     }
 
-    let (term_w, term_h) = forgum_platform::terminal_size();
     let is_small_pane = term_w <= 35 || term_h <= 16;
     let line_count = cow_text.lines().count();
-    let is_oversized = line_count > (term_h as usize).saturating_sub(4);
+    let is_oversized = line_count > term_h.saturating_sub(4);
 
     let adapted_cow = if is_small_pane || is_oversized {
-        compact_mascot_for_viewport(cow_text, term_w as usize, term_h as usize)
+        compact_mascot_for_viewport(cow_text, term_w, term_h)
     } else {
         cow_text.to_string()
     };
@@ -993,9 +1014,9 @@ pub fn compose_scene_with_mode(cow_text: &str, bubble_text: &str, is_thought: bo
         .max(2);
 
     let term_max = if is_small_pane {
-        (term_w as usize).saturating_sub(2).max(6)
+        term_w.saturating_sub(2).max(6)
     } else {
-        (term_w as usize).saturating_sub(6).max(8)
+        term_w.saturating_sub(6).max(8)
     };
 
     // In nano-panes (15x15 or small height), compact bubble text if long to preserve mascot headroom
@@ -1010,9 +1031,9 @@ pub fn compose_scene_with_mode(cow_text: &str, bubble_text: &str, is_thought: bo
     };
 
     let bubble = if is_thought {
-        wrap_thought_bubble(&effective_bubble_text, cow_width.min(term_max))
+        wrap_thought_bubble_for_width(&effective_bubble_text, cow_width.min(term_max), term_w)
     } else {
-        wrap_bubble(&effective_bubble_text, cow_width.min(term_max))
+        wrap_bubble_for_width(&effective_bubble_text, cow_width.min(term_max), term_w)
     };
 
     let bubble_w = bubble.lines().next().map(str_display_width).unwrap_or(0);
@@ -1315,12 +1336,20 @@ pub fn wrap_words(text: &str, max_width: usize) -> Vec<String> {
 /// |_______________|
 /// ```
 pub fn wrap_bubble(text: &str, min_width: usize) -> String {
+    let (term_w, _) = forgum_platform::terminal_size();
+    wrap_bubble_for_width(text, min_width, term_w as usize)
+}
+
+/// Like [`wrap_bubble`] but wrapped against an explicit terminal width, so a
+/// narrow viewport re-wraps the text instead of clipping the bubble box.
+pub fn wrap_bubble_for_width(text: &str, min_width: usize, term_w: usize) -> String {
     let clean_text = crate::sanitize::terminal_text(text);
     if clean_text.is_empty() {
         return String::new();
     }
-    let (term_w, _) = forgum_platform::terminal_size();
-    let term_max = (term_w as usize).saturating_sub(6).max(8);
+    // Floor of 4 (was 8): on very narrow terminals an 8-column minimum inner
+    // width would itself overflow the viewport; 4 keeps the box on-screen.
+    let term_max = term_w.saturating_sub(6).max(4);
     let eff_min_w = min_width.min(term_max);
     let max_inner = term_max;
     let lines = wrap_words(&clean_text, max_inner);
@@ -1377,12 +1406,19 @@ pub fn wrap_bubble(text: &str, min_width: usize) -> String {
 ///  (_______________)
 /// ```
 pub fn wrap_thought_bubble(text: &str, cow_width: usize) -> String {
+    let (term_w, _) = forgum_platform::terminal_size();
+    wrap_thought_bubble_for_width(text, cow_width, term_w as usize)
+}
+
+/// Like [`wrap_thought_bubble`] but wrapped against an explicit terminal
+/// width, so a narrow viewport re-wraps the text instead of clipping.
+pub fn wrap_thought_bubble_for_width(text: &str, cow_width: usize, term_w: usize) -> String {
     let clean_text = crate::sanitize::terminal_text(text);
     if clean_text.is_empty() {
         return String::new();
     }
-    let (term_w, _) = forgum_platform::terminal_size();
-    let term_max = (term_w as usize).saturating_sub(6).max(8);
+    // Floor of 4 (was 8) for the same narrow-viewport reason as wrap_bubble.
+    let term_max = term_w.saturating_sub(6).max(4);
 
     // If cow_width is specified (> 0), the thought bubble must NEVER have width greater than the cow.
     let max_inner = if cow_width > 0 {
@@ -1524,6 +1560,37 @@ mod tests {
         use crate::sanitize::test_helpers::{assert_no_terminal_injection, OSC52_FIXTURE};
         let out = wrap_thought_bubble(&format!("think{OSC52_FIXTURE}"), 20);
         assert_no_terminal_injection(&out);
+    }
+
+    #[test]
+    fn compose_scene_narrow_30col_wraps_complete_text_inside_viewport() {
+        // Narrow terminal: the bubble box must fit within 30 columns by
+        // wrapping the text, never by truncating it at the right edge.
+        let cow =
+            "   ^__^\n   (oo)\\_______\n   (__)\\       )\\/\\\n       ||----w |\n       ||     ||";
+        let msg = "alpha bravo charlie delta echo foxtrot";
+        for is_thought in [false, true] {
+            let out = compose_scene_with_mode_for_size(cow, msg, is_thought, 30, 24);
+            for line in out.lines() {
+                assert!(
+                    str_display_width(line) <= 30,
+                    "is_thought={is_thought} line exceeds 30 cols: {line:?}\n{out}"
+                );
+            }
+            let cow_start = crate::effects::find_cow_start_line(&out);
+            assert!(cow_start > 0, "narrow scene must contain a bubble: {out:?}");
+            let bubble_text: String = out
+                .lines()
+                .take(cow_start)
+                .map(|l| format!("{l}\n"))
+                .collect();
+            for word in msg.split_whitespace() {
+                assert!(
+                    bubble_text.contains(word),
+                    "is_thought={is_thought} narrow bubble lost word {word:?}: {bubble_text:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -443,24 +443,43 @@ pub fn run_health_check(explicit_config: Option<&Path>) -> HealthReport {
         },
     });
 
+    // Capabilities line: live DECRQM probe result (100 ms bounded, cached;
+    // a silent Unsupported/Timeout on pipes or dead terminals) joined with
+    // the env-heuristic sync belief, the presenter auto-enable decision,
+    // and graphics-protocol detection. Sanitized at the format_ansi sink.
+    let dec2026_probe = forgum_platform::probe_dec2026_sync_cached();
+    let presenter_enabled = forgum_platform::dec2026_presenter_should_enable(
+        dec2026_probe,
+        forgum_platform::MuxSyncEvidence::from_env(),
+    ) && !forgum_platform::graphics_renderer_available();
     term_items.push(HealthItem {
         status: HealthStatus::Info,
         title: format!(
-            "Multiplexer & Sync Protocol: Mux='{}', Synchronized Updates={}",
+            "Multiplexer & Sync Protocol: Mux='{}', Synchronized Updates={}, DECRQM Probe={}",
             mux.name(),
-            caps.sync
+            caps.sync,
+            dec2026_probe.as_str()
         ),
         details: vec![
             format!("Multiplexer detected: {}", mux.name()),
             format!(
-                "DEC Mode 2026 Sync Update: {}",
+                "DEC Mode 2026 Sync Update (emulator heuristic): {}",
                 if caps.sync {
                     "supported"
                 } else {
                     "conservative fallback"
                 }
             ),
-            format!("Graphics Protocol: {:?}", caps.graphics),
+            format!(
+                "DECRQM probe (CSI ?2026 $p, 100ms): {} — Dec2026Presenter auto-enable: {}",
+                dec2026_probe.as_str(),
+                if presenter_enabled {
+                    "on"
+                } else {
+                    "off (legacy path)"
+                }
+            ),
+            format!("Graphics protocol (detection): {:?}", caps.graphics),
         ],
         suggestion: None,
     });

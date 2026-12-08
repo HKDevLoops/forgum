@@ -39,6 +39,14 @@ pub trait Renderer: Send {
     fn end_sync(&self) -> &'static str {
         ""
     }
+
+    /// Whether `render_damage` already brackets its own output with the
+    /// DEC 2026 pair. Callers that wrap a frame in markers themselves must
+    /// skip the outer wrap when this is `true`, so every frame carries
+    /// exactly one DEC pair in all modes (no double-wrap legacy path).
+    fn emits_sync_markers(&self) -> bool {
+        false
+    }
 }
 
 /// Default ANSI renderer — writes cursor-move + character sequences.
@@ -657,6 +665,10 @@ impl Renderer for SyncAnsiRenderer {
     fn end_sync(&self) -> &'static str {
         "\x1b[?2026l"
     }
+
+    fn emits_sync_markers(&self) -> bool {
+        true
+    }
 }
 
 /// Decimal writer for presenter prefix generation (resize clears) without
@@ -677,11 +689,11 @@ pub const DEC2026_END: &[u8] = b"\x1b[?2026l";
 ///
 /// Properties (all covered by unit tests):
 /// - No partial-line flushes and no DEC markers outside the frame: the
-///   prefix (full-redraw / resize clears), the sync markers, and the ANSI
-///   damage are contiguous in a single buffer, prefix *inside* the pair
-///   (R-4). (The inner renderer keeps its own scratch buffer, and the
-///   split-overlay guard's margin writes in `engine_core` remain outside
-///   the frame buffer — both documented, neither allocates per frame.)
+///   prefix (full-redraw / resize clears, plus the split-overlay guard's
+///   buffered margin writes — R-4), the sync markers, and the ANSI
+///   damage are contiguous in a single buffer, prefix *inside* the pair.
+///   (The inner renderer keeps its own scratch buffer; neither allocates
+///   per frame in steady state.)
 /// - No per-frame heap growth in steady state: the buffer is reserved
 ///   once for the largest damage seen so far (`reserve_for_frame`) and
 ///   only grows again when a larger frame (e.g. after a terminal resize)
@@ -690,11 +702,14 @@ pub const DEC2026_END: &[u8] = b"\x1b[?2026l";
 ///   historical encoder, so stripping the two DEC markers (and any
 ///   caller prefix) reproduces the legacy frame exactly.
 ///
-/// This presenter is ANSI-only. It is selected by the engine render state
-/// only behind the `synchronized-update` feature gate (OFF by default)
-/// when the terminal is believed to honor DEC 2026, and never under tmux
-/// or a graphics (sixel/kitty) backend — those keep the legacy path in
-/// Phase 1 (see `engine_core::presenter_requested`).
+/// This presenter is ANSI-only. It is auto-enabled by the engine render
+/// state when the runtime DECRQM probe (`CSI ?2026 $p`, 100 ms bounded,
+/// platform-cached) reports DEC 2026 support and the multiplexer
+/// environment evidence does not block it — no compile-time feature is
+/// required (the legacy `synchronized-update` feature is retained only as
+/// a compatibility marker). Never selected under a blocking multiplexer
+/// or a graphics (sixel/kitty) backend — those keep the legacy path
+/// (see `engine_core::presenter_requested`).
 #[derive(Debug)]
 pub struct Dec2026Presenter {
     inner: AnsiRenderer,
@@ -857,6 +872,10 @@ impl Renderer for Dec2026Presenter {
 
     fn end_sync(&self) -> &'static str {
         "\x1b[?2026l"
+    }
+
+    fn emits_sync_markers(&self) -> bool {
+        true
     }
 }
 

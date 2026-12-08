@@ -19,10 +19,12 @@ path = "src/lib.rs"
 
 [features]
 default = ["tui"]
-# DEC 2026 Synchronized Update (G3/D4). OFF by default: misimplemented sync
-# can corrupt output, so it is only wired in when explicitly enabled. The
-# render loops branch on this at runtime via `cfg!` (a macro, NOT a `#[cfg]`
-# attribute) so `crates/engine/src` stays cfg-free for the CI grep.
+# DEC 2026 Synchronized Update (G3/D4): compatibility marker only. The
+# presenter is now auto-enabled at runtime by the platform DECRQM probe
+# (100 ms bounded) plus multiplexer-env evidence, so this feature no
+# longer gates anything and is NOT required for sync in the shipped
+# default build. Retained so `--features synchronized-update` builds and
+# scripts keep working unchanged.
 synchronized-update = []
 tui = ["dep:forgum-tui"]
 

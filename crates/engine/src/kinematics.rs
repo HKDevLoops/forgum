@@ -859,9 +859,27 @@ impl QuadrupedLegPartition {
 
 /// Articulated leg glyph resolution for 8-phase quadruped and biped locomotion.
 ///
-/// Uses authentic ASCII limb strokes: '|', '/', '\\', ')', '('
-/// representing knee flexion, ankle push-off, and paw/hoof strike without
-/// disruptive alphabetic character collisions ('J', 'L', etc.).
+/// Uses authentic non-alphabetic ASCII limb strokes (no disruptive alphabetic
+/// character collisions such as 'J' or 'L'). All 8 stages map to visually
+/// distinct glyphs for each facing so the gait cycles legibly:
+///
+/// | stage | phase             | right-facing | left-facing |
+/// |-------|-------------------|--------------|-------------|
+/// | 0     | strike forward    | `\`          | `/`         |
+/// | 1     | landing           | `\|`         | `\|`        |
+/// | 2     | mid-stance weight | `!`          | `!`         |
+/// | 3     | late stance       | `/`          | `\`         |
+/// | 4     | push-off          | `_`          | `_`         |
+/// | 5     | lift flexed       | `)`          | `(`         |
+/// | 6     | mid-swing         | `(`          | `)`         |
+/// | 7     | terminal reach    | `>`          | `<`         |
+///
+/// Stance (0-3) rotates the leg from forward lean through vertical/loaded to
+/// trailing lean; push-off flattens to `_`, swing flexes `)`/`(` and unfolds,
+/// and terminal reach points along travel (`>`/`<`).
+/// Moonwalk deliberately keeps its simple planted-slide cycle: the outer leg
+/// steps `\` -> `|` -> `/` -> `|` (consecutive stages always differ) while the
+/// inner leg stays planted at `|`.
 #[must_use]
 pub fn articulated_leg_glyph(
     stage: usize,
@@ -881,23 +899,23 @@ pub fn articulated_leg_glyph(
         match stage % 8 {
             0 => '\\', // Strike: hoof/paw contact forward (reaching right)
             1 => '|',  // Landing: full vertical stance
-            2 => '|',  // Mid-Stance: vertical weight-bearing
+            2 => '!',  // Mid-Stance: loaded vertical weight-bearing
             3 => '/',  // Late Stance: ankle extending back
-            4 => '/',  // Push-Off: ankle drive / push-off
-            5 => ')',  // Lift/Recoil: knee flexion in air
-            6 => '\\', // Mid-Swing: forward swing
-            _ => '\\', // Terminal Swing: forward reach
+            4 => '_',  // Push-Off: flattened toe-off trailing behind
+            5 => ')',  // Lift: knee flexion in air
+            6 => '(',  // Mid-Swing: unfolding forward swing
+            _ => '>',  // Terminal Reach: pointing along travel
         }
     } else {
         match stage % 8 {
             0 => '/',  // Strike: hoof/paw contact forward (reaching left)
             1 => '|',  // Landing: full vertical stance
-            2 => '|',  // Mid-Stance: vertical weight-bearing
+            2 => '!',  // Mid-Stance: loaded vertical weight-bearing
             3 => '\\', // Late Stance: ankle extending back
-            4 => '\\', // Push-Off: ankle drive / push-off
-            5 => '(',  // Lift/Recoil: knee flexion in air
-            6 => '/',  // Mid-Swing: forward swing
-            _ => '/',  // Terminal Swing: forward reach
+            4 => '_',  // Push-Off: flattened toe-off trailing behind
+            5 => '(',  // Lift: knee flexion in air
+            6 => ')',  // Mid-Swing: unfolding forward swing
+            _ => '<',  // Terminal Reach: pointing along travel
         }
     }
 }
@@ -1388,12 +1406,87 @@ mod tests {
                             "Leg glyph must not be alphabetic ('{ch}') at stage {stage}, faces_right={faces_right}, moonwalk={is_moonwalk}, outer={is_outer_leg}"
                         );
                         assert!(
-                            matches!(ch, '|' | '/' | '\\' | ')' | '('),
+                            matches!(ch, '|' | '/' | '\\' | ')' | '(' | '!' | '_' | '>' | '<'),
                             "Leg glyph '{ch}' must be an authentic ASCII limb stroke"
                         );
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn articulated_leg_glyph_all_8_stages_distinct_both_facings() {
+        let expected_right = ['\\', '|', '!', '/', '_', ')', '(', '>'];
+        let expected_left = ['/', '|', '!', '\\', '_', '(', ')', '<'];
+
+        for (faces_right, expected) in [(true, expected_right), (false, expected_left)] {
+            for is_outer_leg in [false, true] {
+                let glyphs: Vec<char> = (0..8)
+                    .map(|stage| articulated_leg_glyph(stage, faces_right, false, is_outer_leg))
+                    .collect();
+                assert_eq!(
+                    glyphs.as_slice(),
+                    &expected,
+                    "faces_right={faces_right}, is_outer_leg={is_outer_leg}"
+                );
+
+                // All 8 stages pairwise-distinct (no 8->4 glyph collapse).
+                for i in 0..8 {
+                    for j in (i + 1)..8 {
+                        assert_ne!(
+                            glyphs[i], glyphs[j],
+                            "stages {i} and {j} must not collapse onto one glyph \
+                             (faces_right={faces_right}, is_outer_leg={is_outer_leg})"
+                        );
+                    }
+                }
+
+                // Consecutive stages differ, including the 7 -> 0 wrap.
+                for i in 0..8 {
+                    assert_ne!(
+                        glyphs[i],
+                        glyphs[(i + 1) % 8],
+                        "consecutive stages {i} and {} must differ \
+                         (faces_right={faces_right}, is_outer_leg={is_outer_leg})",
+                        (i + 1) % 8
+                    );
+                }
+            }
+
+            // The contact-locked pose path exposes the same distinct cycle.
+            let pose_glyphs: Vec<char> = (0..8)
+                .map(|stage| {
+                    contact_leg_pose(
+                        stage as f32 / 8.0,
+                        0,
+                        8.0,
+                        0.0,
+                        10.0,
+                        faces_right,
+                        false,
+                        false,
+                    )
+                    .glyph
+                })
+                .collect();
+            assert_eq!(
+                pose_glyphs.as_slice(),
+                &expected,
+                "contact_leg_pose glyphs must match the distinct table (faces_right={faces_right})"
+            );
+        }
+
+        // Moonwalk stays a simple slide: the outer leg's %4 cycle always steps
+        // to a different glyph, and the inner leg stays planted at '|'.
+        for stage in 0..8 {
+            assert_ne!(
+                articulated_leg_glyph(stage, true, true, true),
+                articulated_leg_glyph(stage + 1, true, true, true),
+                "moonwalk outer leg stages {stage} and {} must differ",
+                stage + 1
+            );
+            assert_eq!(articulated_leg_glyph(stage, true, true, false), '|');
         }
     }
 
@@ -1443,7 +1536,10 @@ mod tests {
         assert!(!swing.in_stance);
         assert!(swing.world_x > stance.world_x);
         assert_eq!(swing.dy, -1);
-        assert!(matches!(swing.glyph, '|' | '/' | '\\' | ')' | '('));
+        assert!(matches!(
+            swing.glyph,
+            '|' | '/' | '\\' | ')' | '(' | '!' | '_' | '>' | '<'
+        ));
     }
 
     #[test]
