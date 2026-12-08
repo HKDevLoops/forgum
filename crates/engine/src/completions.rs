@@ -3531,6 +3531,25 @@ pub const STATUS_LINE_MUX_CHOICES: &[ChoiceMeta] = &[
     },
 ];
 
+pub const CONTRAST_MODE_CHOICES: &[ChoiceMeta] = &[
+    ChoiceMeta {
+        value: "standard",
+        description: "Standard terminal colors (default; alias: low)",
+    },
+    ChoiceMeta {
+        value: "acrylic_glass",
+        description: "Transparency compensation (elevated luminance & saturation for acrylic/glass)",
+    },
+    ChoiceMeta {
+        value: "high_contrast",
+        description: "Maximum contrast floor and bold strokes for low opacity & direct glare (alias: high)",
+    },
+    ChoiceMeta {
+        value: "vibrant",
+        description: "Deep saturation and elevated chromatic intensity",
+    },
+];
+
 pub const RENDER_MODE_CHOICES: &[ChoiceMeta] = &[
     ChoiceMeta {
         value: "ascii",
@@ -4399,6 +4418,12 @@ pub fn choices_for_flag(flag: &str) -> Option<Vec<(&'static str, &'static str)>>
                 .map(|c| (c.value, c.description))
                 .collect(),
         ),
+        "contrast-mode" | "contrast" => Some(
+            CONTRAST_MODE_CHOICES
+                .iter()
+                .map(|c| (c.value, c.description))
+                .collect(),
+        ),
         _ => None,
     }
 }
@@ -4524,6 +4549,13 @@ pub fn format_unknown_subcommand_error(
     available_subcommands: &[(&str, &str)],
 ) -> String {
     let invalid_sub = crate::sanitize::terminal_text_single_line(invalid_sub);
+    // Invariant: never suggest the rejected input itself, even if a
+    // caller passes it as `closest` (defense in depth behind
+    // `cli::find_closest_match`).
+    let closest = closest.filter(|c| {
+        !c.trim_start_matches('-')
+            .eq_ignore_ascii_case(invalid_sub.trim_start_matches('-'))
+    });
     let mut out = format!("❌ Error: Unrecognized subcommand '{invalid_sub}'.");
     if let Some(c) = closest {
         out.push_str(&format!("\n💡 Did you mean '{c}'?"));
@@ -4598,6 +4630,7 @@ pub fn choices_for_config_key(key: &str) -> Option<Vec<(&'static str, &'static s
         "split-mode" => choices_for_flag("split-mode"),
         "aspect" | "aspect-ratio" => choices_for_flag("aspect"),
         "aspect-mode" => choices_for_flag("aspect-mode"),
+        "contrast-mode" | "contrast" => choices_for_flag("contrast-mode"),
         "update-method" => choices_for_flag("method"),
         "cow" | "animal" => choices_for_flag("cow"),
         "background"

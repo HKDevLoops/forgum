@@ -41,6 +41,15 @@ pub fn load_cow_with_landmarks(
     tongue: &str,
     thoughts: &str,
 ) -> (String, Vec<(usize, usize)>) {
+    // An explicitly empty mascot name is an unknown mascot, not the
+    // default: warn once (the coercion to "default" below would lose
+    // that distinction), then keep the default-cow fallback.
+    if cow_name.trim().is_empty() {
+        eprintln!(
+            "[forgum] Warning: Mascot '{}' not found; falling back to default cow. Run 'forgum list animals' for all available options.",
+            crate::sanitize::terminal_text_single_line(cow_name.trim())
+        );
+    }
     let clean = cow_name.trim().to_ascii_lowercase();
     let sanitized = Path::new(&clean)
         .file_name()
@@ -121,6 +130,10 @@ pub fn load_cow_with_landmarks(
         return (expanded, final_landmarks);
     }
     if resolved != "default" {
+        eprintln!(
+            "[forgum] Warning: Mascot '{}' not found; falling back to default cow. Run 'forgum list animals' for all available options.",
+            crate::sanitize::terminal_text_single_line(cow_name.trim())
+        );
         crate::log_diag!(
             crate::logger::LogLevel::Warn,
             "cow",
@@ -144,6 +157,15 @@ pub fn load_cow_with_landmarks(
 pub fn resolve_cow_name(cow_name: &str, data_dir: &Path) -> String {
     let sanitized_name = crate::sanitize::terminal_text(cow_name);
     let cow_name = sanitized_name.as_str();
+    // Empty requested name: warn once and fall back to the default cow
+    // (the "default" coercion below would otherwise hide it silently).
+    if cow_name.trim().is_empty() {
+        eprintln!(
+            "[forgum] Warning: Mascot '{}' not found; falling back to default cow. Run 'forgum list animals' for all available options.",
+            crate::sanitize::terminal_text_single_line(cow_name.trim())
+        );
+        return "default".to_string();
+    }
     if !cow_name.trim().eq_ignore_ascii_case("random") {
         let clean = cow_name.trim().to_ascii_lowercase();
         let sanitized = Path::new(&clean)
@@ -205,13 +227,20 @@ pub fn resolve_cow_name(cow_name: &str, data_dir: &Path) -> String {
         if let Some(closest) = crate::cli::find_closest_match(cow_name, &name_refs) {
             eprintln!(
                 "\x1b[1;33m💡 Mascot '{}' not found. Did you mean '{}'? (Using '{}'). Run 'forgum list animals' for all available options.\x1b[0m",
-                crate::sanitize::terminal_text(cow_name),
-                crate::sanitize::terminal_text(closest),
-                crate::sanitize::terminal_text(closest)
+                crate::sanitize::terminal_text_single_line(cow_name),
+                crate::sanitize::terminal_text_single_line(closest),
+                crate::sanitize::terminal_text_single_line(closest)
             );
             return closest.to_string();
         }
-        return cow_name.to_string();
+        // Unknown mascot with no close match: warn once and fall back
+        // to the default cow (returning "default" here also keeps
+        // `load_cow` from warning a second time for the same request).
+        eprintln!(
+            "[forgum] Warning: Mascot '{}' not found; falling back to default cow. Run 'forgum list animals' for all available options.",
+            crate::sanitize::terminal_text_single_line(cow_name)
+        );
+        return "default".to_string();
     }
     let mut entries: Vec<String> = Vec::new();
 
@@ -2105,6 +2134,30 @@ mod tests {
         );
         assert_eq!(cow.lines().count(), 5, "default cow must have 5 lines");
         assert!(cow.contains("^__^"), "default cow must have ^__^");
+    }
+
+    #[test]
+    fn unknown_or_empty_cow_name_falls_back_to_default_cow() {
+        // Unknown (non-empty) and empty requested names still resolve
+        // to the default cow; the stderr warning itself is `eprintln!`,
+        // so this test pins the resolution result, not the warning.
+        let missing_dir = Path::new("/tmp/no-such-dir");
+        let unknown = load_cow("qqzzxx987", missing_dir, "oo", " ", "\\\\");
+        assert_eq!(unknown.lines().count(), 5, "default cow must have 5 lines");
+        assert!(unknown.contains("^__^"), "default cow must have ^__^");
+
+        // Empty coerces to "default", so it must return exactly the
+        // default cow art (embedded default, not the const fallback).
+        let empty = load_cow("", missing_dir, "oo", " ", "\\\\");
+        let default_cow = load_cow("default", missing_dir, "oo", " ", "\\\\");
+        assert_eq!(empty, default_cow);
+        assert!(empty.contains("^__^"), "default cow must have ^__^");
+
+        let tmp = std::env::temp_dir().join("forgum_test_cow_resolve_unknown");
+        let _ = std::fs::create_dir_all(&tmp);
+        assert_eq!(resolve_cow_name("qqzzxx987", &tmp), "default");
+        assert_eq!(resolve_cow_name("", &tmp), "default");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

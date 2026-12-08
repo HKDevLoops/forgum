@@ -1053,6 +1053,51 @@ pub enum PackSub {
     },
 }
 
+/// Valid subcommands of `forgum telemetry`, mirroring `TelemetrySub` below.
+/// This is the scope list for nested telemetry diagnostics (unknown or
+/// missing sub-subcommand), so those errors list only telemetry's own
+/// valid subcommands instead of every top-level command.
+pub const TELEMETRY_SUBCOMMANDS: &[(&str, &str)] = &[(
+    "report",
+    "Report shell command execution telemetry (exit code, elapsed ms, command name)",
+)];
+
+fn is_telemetry_parent(token: &str) -> bool {
+    token.eq_ignore_ascii_case("telemetry") || token.eq_ignore_ascii_case("pasture")
+}
+
+/// Index (in `argv`) of the `telemetry`/`pasture` parent token, if present
+/// as a positional argument.
+fn telemetry_positional_index(argv: &[String]) -> Option<usize> {
+    argv.iter()
+        .skip(1)
+        .position(|arg| !arg.starts_with('-') && is_telemetry_parent(arg))
+        .map(|pos| pos + 1)
+}
+
+fn telemetry_help_text() -> String {
+    let mut out = String::from(
+        "Usage: forgum telemetry <COMMAND>\n\n\
+         Reactive Living Pasture shell telemetry bus integration.\n\n\
+         Commands:\n",
+    );
+    for (name, desc) in TELEMETRY_SUBCOMMANDS {
+        out.push_str(&format!("  • {:<16} {}\n", name, desc));
+    }
+    out.push_str("\nRun 'forgum telemetry report --help' for subcommand options.");
+    out
+}
+
+fn telemetry_missing_subcommand_text() -> String {
+    let mut out =
+        String::from("❌ Error: 'telemetry' requires a subcommand.\n\nAvailable subcommands:");
+    for (name, desc) in TELEMETRY_SUBCOMMANDS {
+        out.push_str(&format!("\n  • {:<16} {}", name, desc));
+    }
+    out.push_str("\n\nUsage: forgum telemetry <COMMAND>");
+    out
+}
+
 #[derive(Debug, Subcommand)]
 pub enum TmuxSub {
     /// Print tmux config block to stdout.
@@ -1607,6 +1652,12 @@ pub fn normalize_argv(argv: &[String]) -> Vec<String> {
 pub fn parse_args(argv: Vec<String>) -> Result<(Args, Option<Commands>), CliError> {
     if argv.len() > 1 && argv[1].eq_ignore_ascii_case("help") {
         let cat = argv.get(2).map(|s| s.as_str());
+        if matches!(cat, Some(c) if is_telemetry_parent(c)) {
+            return Err(CliError {
+                exit_code: 0,
+                message: telemetry_help_text(),
+            });
+        }
         return Err(CliError {
             exit_code: 0,
             message: crate::options_table::render_help(cat),
@@ -1622,6 +1673,30 @@ pub fn parse_args(argv: Vec<String>) -> Result<(Args, Option<Commands>), CliErro
             match e.kind() {
                 clap::error::ErrorKind::DisplayHelp
                 | clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
+                    // `forgum telemetry` (missing sub-subcommand) and
+                    // `forgum telemetry --help` get telemetry-scoped text
+                    // listing its valid subcommands, not the global table.
+                    if let Some(idx) = telemetry_positional_index(&normalized_argv) {
+                        let rest = &normalized_argv[idx + 1..];
+                        let wants_help = matches!(
+                            rest.first().map(|s| s.as_str()),
+                            Some("--help" | "-h") | Some("help")
+                        );
+                        if wants_help {
+                            return Err(CliError {
+                                exit_code: 0,
+                                message: telemetry_help_text(),
+                            });
+                        }
+                        if e.kind()
+                            == clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+                        {
+                            return Err(CliError {
+                                exit_code: 64,
+                                message: telemetry_missing_subcommand_text(),
+                            });
+                        }
+                    }
                     return Err(CliError {
                         exit_code: 0,
                         message: crate::options_table::render_help(None),
@@ -1639,13 +1714,46 @@ pub fn parse_args(argv: Vec<String>) -> Result<(Args, Option<Commands>), CliErro
             let exit_code = 64;
             match e.kind() {
                 clap::error::ErrorKind::InvalidSubcommand => {
-                    let invalid_sub = normalized_argv
-                        .iter()
-                        .skip(1)
-                        .find(|arg| !arg.starts_with('-'))
-                        .map(|s| s.as_str())
-                        .unwrap_or("unknown");
-                    let sub_list = crate::completions::all_subcommands();
+                    // The invalid token is NOT necessarily the first
+                    // positional: for a nested failure such as
+                    // `forgum telemetry status`, clap rejects `status`
+                    // under `telemetry`, while the first positional
+                    // (`telemetry`) is the valid parent. Taking the first
+                    // positional reported the parent as unrecognized and
+                    // then "suggested" the parent itself. Prefer clap's
+                    // own InvalidSubcommand context (the true token);
+                    // fall back to the positional after a known parent.
+                    let telemetry_idx = telemetry_positional_index(&normalized_argv);
+                    let invalid_owned: Option<String> =
+                        match e.get(clap::error::ContextKind::InvalidSubcommand) {
+                            Some(clap::error::ContextValue::String(s)) => Some(s.clone()),
+                            Some(clap::error::ContextValue::Strings(v)) => v.first().cloned(),
+                            _ => None,
+                        }
+                        .or_else(|| {
+                            if let Some(idx) = telemetry_idx {
+                                normalized_argv.get(idx + 1).cloned()
+                            } else {
+                                normalized_argv
+                                    .iter()
+                                    .skip(1)
+                                    .find(|arg| !arg.starts_with('-'))
+                                    .cloned()
+                            }
+                        });
+                    let invalid_sub = invalid_owned.as_deref().unwrap_or("unknown");
+                    // Telemetry scope only when the rejected token is the
+                    // one in the telemetry subcommand position.
+                    let in_telemetry_scope = telemetry_idx.is_some_and(|idx| {
+                        normalized_argv
+                            .get(idx + 1)
+                            .is_some_and(|next| next.eq_ignore_ascii_case(invalid_sub))
+                    });
+                    let sub_list: Vec<(&str, &str)> = if in_telemetry_scope {
+                        TELEMETRY_SUBCOMMANDS.to_vec()
+                    } else {
+                        crate::completions::all_subcommands()
+                    };
                     let sub_names: Vec<&str> = sub_list.iter().map(|(n, _)| *n).collect();
                     let closest = find_closest_match(invalid_sub, &sub_names);
                     let message = crate::completions::format_unknown_subcommand_error(
@@ -2384,6 +2492,13 @@ pub fn levenshtein_distance(a: &str, b: &str) -> usize {
 }
 
 /// Find closest matching string among candidates using substring or Levenshtein distance <= 3.
+///
+/// Invariant: never returns the query itself. An exact (case-insensitive,
+/// dash-insensitive) candidate is skipped so callers can never emit a
+/// self-suggestion ("Did you mean '<input>'?" for input `<input>`); the
+/// closest *other* candidate (a valid sibling) is returned instead.
+/// Callers only invoke this for values already known to be invalid, so
+/// skipping an exact candidate does not hide a valid match.
 pub fn find_closest_match<'a>(query: &str, candidates: &[&'a str]) -> Option<&'a str> {
     let q = query.trim_start_matches('-').to_lowercase();
     if q.is_empty() {
@@ -2395,7 +2510,7 @@ pub fn find_closest_match<'a>(query: &str, candidates: &[&'a str]) -> Option<&'a
     for &cand in candidates {
         let c = cand.trim_start_matches('-').to_lowercase();
         if c == q {
-            return Some(cand);
+            continue;
         }
         if c.contains(&q) || q.contains(&c) {
             return Some(cand);
@@ -2487,7 +2602,10 @@ pub fn is_command_typo(word: &str) -> Option<String> {
     }
     for &sub in SUBCOMMAND_CANDIDATES {
         let max_dist = if sub.len() <= 4 { 1 } else { 2 };
-        if levenshtein_distance(&q, sub) <= max_dist {
+        let dist = levenshtein_distance(&q, sub);
+        // Distance 0 means `q` *is* a valid subcommand, not a typo of it:
+        // suggesting it back would be a self-suggestion loop.
+        if dist > 0 && dist <= max_dist {
             let sub_list = crate::completions::all_subcommands();
             let mut msg = format!("💡 Did you mean '{sub}'?\n\nAvailable subcommands:");
             for (name, desc) in sub_list {
@@ -2741,7 +2859,54 @@ pub fn validate_cli_values(cli: &Cli, command: &Option<Commands>) -> Result<(), 
         }
     }
 
-    // 12. --split-mode
+    // 12. --contrast-mode
+    if let Some(ref cm) = cli.contrast_mode {
+        if !is_list_query(cm) {
+            let valid_choices =
+                crate::completions::choices_for_flag("--contrast-mode").unwrap_or_default();
+            // Accept the canonical values plus the loose aliases that
+            // `ContrastMode::from_str_loose` has always honored downstream
+            // (high/low/acrylic/hc/vivid/...), normalized the same way
+            // that parser cleans input (lowercase, drop '-', '_', ' ').
+            let normalized = cm
+                .trim()
+                .to_ascii_lowercase()
+                .replace(['-', '_', ' '], "");
+            const CONTRAST_ALIASES: &[&str] = &[
+                "standard",
+                "low",
+                "default",
+                "acrylicglass",
+                "acrylic",
+                "glass",
+                "transparency",
+                "transparent",
+                "highcontrast",
+                "high",
+                "contrast",
+                "hc",
+                "vibrant",
+                "vivid",
+                "saturated",
+                "punchy",
+            ];
+            if !CONTRAST_ALIASES.contains(&normalized.as_str()) {
+                let valid_names: Vec<&str> = valid_choices.iter().map(|(n, _)| *n).collect();
+                let closest = find_closest_match(cm, &valid_names);
+                return Err(CliError {
+                    exit_code: 64,
+                    message: crate::completions::format_invalid_value_error(
+                        "--contrast-mode",
+                        cm,
+                        closest,
+                        &valid_choices,
+                    ),
+                });
+            }
+        }
+    }
+
+    // 13. --split-mode
     if let Some(ref sm) = cli.split_mode {
         let valid_choices =
             crate::completions::choices_for_flag("--split-mode").unwrap_or_default();
@@ -2762,7 +2927,7 @@ pub fn validate_cli_values(cli: &Cli, command: &Option<Commands>) -> Result<(), 
         }
     }
 
-    // 13. --render-mode
+    // 14. --render-mode
     if let Some(ref rm) = cli.render_mode {
         let valid_choices =
             crate::completions::choices_for_flag("--render-mode").unwrap_or_default();
@@ -2781,7 +2946,7 @@ pub fn validate_cli_values(cli: &Cli, command: &Option<Commands>) -> Result<(), 
         }
     }
 
-    // 14. --color-quant
+    // 15. --color-quant
     if let Some(cq) = cli.color_quant {
         if cq != 0 && cq != 4 && cq != 8 && cq != 16 {
             return Err(CliError {
@@ -2791,7 +2956,7 @@ pub fn validate_cli_values(cli: &Cli, command: &Option<Commands>) -> Result<(), 
         }
     }
 
-    // 15. Subcommand specific validations
+    // 16. Subcommand specific validations
     if let Some(ref cmd) = command {
         match cmd {
             Commands::Update {
@@ -3209,6 +3374,177 @@ mod tests {
     }
 
     #[test]
+    fn telemetry_report_dispatches_with_defaults() {
+        // `report` is TelemetrySub's only variant and must dispatch
+        // (parse to Commands::Telemetry) with its documented defaults.
+        let (a, cmd) = parse(&["forgum", "telemetry", "report"]);
+        assert_eq!(a.command, Command::Telemetry);
+        assert!(matches!(
+            cmd,
+            Some(Commands::Telemetry {
+                sub: TelemetrySub::Report {
+                    exit_code: 0,
+                    elapsed_ms: 0,
+                    command: None,
+                    session: None,
+                }
+            })
+        ));
+        // The pasture alias reaches the same subcommand.
+        let (a2, cmd2) = parse(&["forgum", "pasture", "report", "-x", "1"]);
+        assert_eq!(a2.command, Command::Telemetry);
+        assert!(matches!(
+            cmd2,
+            Some(Commands::Telemetry {
+                sub: TelemetrySub::Report { exit_code: 1, .. }
+            })
+        ));
+    }
+
+    #[test]
+    fn telemetry_bogus_subcommand_errors_without_self_suggestion() {
+        let err = parse_args(vec![
+            "forgum".to_string(),
+            "telemetry".to_string(),
+            "bogus".to_string(),
+        ])
+        .unwrap_err();
+        assert_eq!(err.exit_code, 64);
+        assert!(
+            err.message.contains("Unrecognized subcommand 'bogus'"),
+            "error must name the rejected telemetry subcommand: {}",
+            err.message
+        );
+        assert!(
+            !err.message.contains("Did you mean 'bogus'?"),
+            "suggestion engine must NEVER suggest the input itself: {}",
+            err.message
+        );
+        assert!(
+            !err.message.contains("Did you mean 'telemetry'?"),
+            "error must not blame/suggest the valid parent: {}",
+            err.message
+        );
+        assert!(
+            err.message.contains("report"),
+            "error must list telemetry's valid subcommands: {}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn telemetry_status_is_not_a_telemetry_subcommand() {
+        // Regression for the reported loop: `forgum telemetry status`
+        // failed with "Unrecognized subcommand 'telemetry'. Did you mean
+        // 'telemetry'?" because the handler took the first positional
+        // (the valid parent) as the invalid token and suggested it back.
+        // `status` is a top-level sibling, not a telemetry subcommand.
+        let err = parse_args(vec![
+            "forgum".to_string(),
+            "telemetry".to_string(),
+            "status".to_string(),
+        ])
+        .unwrap_err();
+        assert_eq!(err.exit_code, 64);
+        assert!(
+            err.message.contains("Unrecognized subcommand 'status'"),
+            "error must name 'status', not the parent: {}",
+            err.message
+        );
+        assert!(
+            !err.message.contains("Did you mean 'status'?"),
+            "must not self-suggest the rejected input: {}",
+            err.message
+        );
+        assert!(
+            !err.message.contains("Did you mean 'telemetry'?"),
+            "must not self-suggest the parent: {}",
+            err.message
+        );
+        assert!(
+            err.message.contains("report"),
+            "error must list telemetry's valid subcommands: {}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn telemetry_typo_suggests_report_sibling() {
+        let err = parse_args(vec![
+            "forgum".to_string(),
+            "telemetry".to_string(),
+            "repor".to_string(),
+        ])
+        .unwrap_err();
+        assert_eq!(err.exit_code, 64);
+        assert!(
+            err.message.contains("Did you mean 'report'?"),
+            "typo must suggest the closest valid telemetry sibling: {}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn telemetry_without_subcommand_lists_valid_subcommands() {
+        let err = parse_args(vec!["forgum".to_string(), "telemetry".to_string()]).unwrap_err();
+        assert_eq!(err.exit_code, 64);
+        assert!(
+            err.message.contains("requires a subcommand"),
+            "bare telemetry must explain a subcommand is required: {}",
+            err.message
+        );
+        assert!(
+            err.message.contains("report"),
+            "bare telemetry error must list valid subcommands: {}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn telemetry_help_lists_valid_subcommands() {
+        for argv in [
+            vec!["forgum", "telemetry", "--help"],
+            vec!["forgum", "telemetry", "-h"],
+            vec!["forgum", "help", "telemetry"],
+        ] {
+            let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+            let err = parse_args(argv).unwrap_err();
+            assert_eq!(err.exit_code, 0);
+            assert!(
+                err.message.contains("report"),
+                "telemetry help must list valid subcommands: {}",
+                err.message
+            );
+        }
+    }
+
+    #[test]
+    fn suggestion_engine_never_suggests_input_itself() {
+        // Exact candidate is skipped in favour of the closest sibling.
+        assert_eq!(
+            find_closest_match("telemetry", &["telemetry", "telemetr"]),
+            Some("telemetr")
+        );
+        assert_eq!(
+            find_closest_match("telemetry", &["telemetry", "report"]),
+            None
+        );
+        // A real subcommand word is not a "typo" of itself.
+        assert_eq!(is_command_typo("status"), None);
+        // The formatter refuses a self-suggestion even if handed one.
+        let msg = crate::completions::format_unknown_subcommand_error(
+            "telemetry",
+            Some("telemetry"),
+            TELEMETRY_SUBCOMMANDS,
+        );
+        assert!(
+            !msg.contains("Did you mean 'telemetry'?"),
+            "formatter must never self-suggest: {msg}"
+        );
+        assert!(msg.contains("report"), "formatter lists scope: {msg}");
+    }
+
+    #[test]
     fn animal_flag_aliases_cow() {
         let (a, _) = parse(&["forgum", "--animal", "dragon"]);
         assert_eq!(a.cow, Some("dragon".to_string()));
@@ -3282,6 +3618,42 @@ mod tests {
         assert!(err
             .message
             .contains("Cannot specify animation type 'static' when animation is dynamic"));
+    }
+
+    #[test]
+    fn contrast_mode_rejects_bogus_value() {
+        let err = parse_args(vec![
+            "forgum".to_string(),
+            "--contrast-mode".to_string(),
+            "__bogus__".to_string(),
+        ])
+        .unwrap_err();
+        assert_eq!(err.exit_code, 64);
+        assert!(err
+            .message
+            .contains("Invalid value '__bogus__' for flag '--contrast-mode'"));
+        assert!(err.message.contains("Valid values for '--contrast-mode':"));
+        for valid in ["standard", "acrylic_glass", "high_contrast", "vibrant"] {
+            assert!(
+                err.message.contains(valid),
+                "error must list valid contrast-mode '{valid}': {}",
+                err.message
+            );
+        }
+
+        // Canonical values and the loose aliases honored downstream
+        // (`ContrastMode::from_str_loose`) still parse cleanly.
+        for valid in [
+            "standard",
+            "high",
+            "low",
+            "acrylic_glass",
+            "high_contrast",
+            "vibrant",
+        ] {
+            let (a, _) = parse(&["forgum", "--contrast-mode", valid]);
+            assert_eq!(a.contrast_mode.as_deref(), Some(valid));
+        }
     }
 
     #[test]
