@@ -20,9 +20,13 @@ function Get-ForgumConfigPath {
         return $env:FORGUM_CONFIG
     }
 
-    # XDG first (mirrors paths.rs unix default_config_dir); on Windows
-    # USERPROFILE/HOME/APPDATA are checked by paths.rs in that order.
-    if ($env:XDG_CONFIG_HOME) {
+    # XDG first on Unix only (mirrors paths.rs unix default_config_dir).
+    # On Windows paths.rs ignores XDG entirely and checks
+    # USERPROFILE -> HOME -> APPDATA, so the XDG branch must be skipped
+    # there or a Windows user with XDG_CONFIG_HOME set resolves a
+    # different config in PowerShell than in the engine (P-9).
+    $isWindows = ($env:OS -eq 'Windows_NT')
+    if (-not $isWindows -and $env:XDG_CONFIG_HOME) {
         return (Join-Path (Join-Path $env:XDG_CONFIG_HOME 'forgum') 'config.json')
     }
 
@@ -31,8 +35,14 @@ function Get-ForgumConfigPath {
         return (Join-Path (Join-Path (Join-Path $home '.config') 'forgum') 'config.json')
     }
 
-    $temp = if ($env:TEMP) { $env:TEMP } else { '/tmp' }
-    return (Join-Path (Join-Path (Join-Path $temp '.config') 'forgum') 'config.json')
+    # paths.rs ultimate fallbacks: Windows C:\.config\forgum (no TEMP
+    # branch); Unix /tmp/.config/forgum.
+    if ($isWindows) {
+        return 'C:\.config\forgum\config.json'
+    }
+    # paths.rs unix ultimate fallback is /tmp/.config/forgum regardless
+    # of $TMPDIR/$TEMP (those only affect runtime_dir).
+    return (Join-Path (Join-Path (Join-Path '/tmp' '.config') 'forgum') 'config.json')
 }
 
 function Initialize-ForgumConfig {

@@ -339,7 +339,7 @@ pub fn render_options(category: &str) -> String {
         && !show_render_mode
     {
         out.push_str(&format!(
-            "\n\x1b[1;33mUnknown options category '{category}'.\x1b[0m\n\n\
+            "\n\x1b[1;33mUnknown options category '{}'.\x1b[0m\n\n\
             \x1b[1;36mAvailable categories:\x1b[0m\n\
               • \x1b[1mall\x1b[0m            - Complete options catalog across all domains\n\
               • \x1b[1manimals\x1b[0m        - 132 animal mascots & visual archetypes (--animal / --cow)\n\
@@ -363,7 +363,8 @@ pub fn render_options(category: &str) -> String {
             \x1b[1;32mUsage:\x1b[0m\n\
               forgum list [category]\n\
               forgum --list [category]\n\
-              forgum <arg> list   (e.g. forgum --animal list, forgum --effect list)\n"
+              forgum <arg> list   (e.g. forgum --animal list, forgum --effect list)\n",
+            crate::sanitize::terminal_text_single_line(category)
         ));
         return out;
     }
@@ -1888,6 +1889,31 @@ mod tests {
         assert!(text.contains("effects"));
         assert!(text.contains("eyes"));
         assert!(text.contains("tongue"));
+    }
+
+    #[test]
+    fn render_options_unknown_category_strips_terminal_injection() {
+        use crate::sanitize::test_helpers::{
+            assert_no_osc52_payload, assert_no_singleline_injection, poisoned,
+        };
+        // The category comes straight from `forgum --list <arg>` and is
+        // echoed back in the "Unknown options category" line.
+        let text = render_options(&poisoned("foobar"));
+        assert!(!text.contains("\x1b]"), "raw OSC survived: {text:?}");
+        assert_no_osc52_payload(&text);
+        // The echoed category fragment itself must be single-line clean.
+        // The line legitimately carries the app's OWN styling CSI
+        // sequences, so strip exactly those two before applying the
+        // no-ESC helper (feeding the styled line to the helper would
+        // fail on our own colors, not on the payload).
+        let echoed = text
+            .lines()
+            .find(|l| l.contains("Unknown options category"))
+            .expect("unknown-category line present");
+        let plain = echoed.replace("\x1b[1;33m", "").replace("\x1b[0m", "");
+        assert_no_singleline_injection(&plain);
+        assert!(echoed.contains("foobar"));
+        assert!(!echoed.contains('\x07'));
     }
 
     #[test]

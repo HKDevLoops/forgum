@@ -28,20 +28,32 @@ function Get-ForgumDaemonStatePath {
         $home = if ($env:USERPROFILE) { $env:USERPROFILE } elseif ($env:HOME) { $env:HOME } else { $env:APPDATA }
         if ($home) {
             $base = Join-Path (Join-Path (Join-Path $home '.config') 'forgum') 'runtime'
-        } elseif ($env:TEMP) {
-            $base = Join-Path (Join-Path (Join-Path $env:TEMP '.config') 'forgum') 'runtime'
         } else {
+            # paths.rs Windows has no TEMP fallback: ultimate fallback is
+            # C:\.config\forgum\runtime (P-9).
             # Mirror paths.rs ultimate Windows fallback (C:\.config\forgum).
             $base = 'C:\.config\forgum\runtime'
         }
     } else {
-        $base = if ($env:XDG_RUNTIME_DIR) { $env:XDG_RUNTIME_DIR } else { "/tmp" }
-        $base = Join-Path $base "Forgum"
+        # paths.rs unix runtime_dir: $XDG_RUNTIME_DIR/forgum, else
+        # ($TMPDIR or /tmp)/forgum-$uid.
+        if ($env:XDG_RUNTIME_DIR) {
+            $base = Join-Path $env:XDG_RUNTIME_DIR 'forgum'
+        } else {
+            $uid = $null
+            try { $uid = (& id -u 2>$null) } catch { }
+            if (-not $uid) { $uid = [System.Environment]::UserName }
+            $tmpBase = if ($env:TMPDIR) { $env:TMPDIR } else { "/tmp" }
+            $base = Join-Path $tmpBase "forgum-$uid"
+        }
     }
 
     if (-not (Test-Path -LiteralPath $base)) {
         New-Item -ItemType Directory -Path $base -Force | Out-Null
     }
 
-    return Join-Path $base "daemon-$SessionId.json"
+    # N-4: SessionId is env-derived (TMUX_PANE, ...) — strip every
+    # character that could traverse out of $base or form a path.
+    $safeSession = ($SessionId -replace '[^A-Za-z0-9._-]', '_') -replace '^\.+', '_'
+    return Join-Path $base "daemon-$safeSession.json"
 }

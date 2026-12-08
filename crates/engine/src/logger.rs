@@ -456,8 +456,8 @@ pub fn open_log_in_system(open_directory: bool) -> Result<std::path::PathBuf, st
         let mode = if ed.is_terminal { "terminal" } else { "GUI" };
         println!(
             "  \x1b[1m[{num}]\x1b[0m Open with {} (`{}`) \x1b[90m[{mode}]\x1b[0m",
-            crate::sanitize::terminal_text_single_line(&ed.name),
-            crate::sanitize::terminal_text_single_line(&ed.command)
+            crate::sanitize::terminal_text_single_line(ed.name),
+            crate::sanitize::terminal_text_single_line(ed.command)
         );
     }
     println!(
@@ -518,20 +518,20 @@ pub fn open_log_in_system(open_directory: bool) -> Result<std::path::PathBuf, st
             let ed = &other_editors[idx - 1];
             println!(
                 "\x1b[1;36m>> Opening Forgum log with {}...\x1b[0m\n",
-                crate::sanitize::terminal_text_single_line(&ed.name)
+                crate::sanitize::terminal_text_single_line(ed.name)
             );
             match forgum_platform::open_in_editor(ed, &target_path) {
                 Ok(()) => {
                     println!(
                         "\x1b[1;32m✓\x1b[0m Closed Forgum log viewer ({})",
-                        crate::sanitize::terminal_text_single_line(&ed.name)
+                        crate::sanitize::terminal_text_single_line(ed.name)
                     );
                     return Ok(target_path);
                 }
                 Err(e) => {
                     eprintln!(
                         "\x1b[1;31m✗ Failed to launch {}: {}\x1b[0m",
-                        crate::sanitize::terminal_text_single_line(&ed.name),
+                        crate::sanitize::terminal_text_single_line(ed.name),
                         crate::sanitize::terminal_text_single_line(&e.to_string())
                     );
                 }

@@ -570,22 +570,28 @@ pub fn execute_package_manager_action(
                         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
                         let stderr = String::from_utf8_lossy(&output.stderr).to_string();
                         if output.status.success() {
+                            // N-1: the success branch was left raw while
+                            // only the error branch was sanitized — PM /
+                            // shim output must be neutralized either way.
                             let combined = if stderr.is_empty() {
                                 stdout
                             } else {
                                 format!("{stdout}\n{stderr}")
                             };
-                            Ok(combined.trim().to_string())
+                            Ok(crate::encoding::strip_ansi_and_controls(combined.trim()))
                         } else {
                             Err(format!(
                                 "Update check command '{cmd_str}' exited with status {}:\n{}\n{}",
                                 output.status,
-                                stdout.trim(),
-                                stderr.trim()
+                                crate::encoding::strip_ansi_and_controls(stdout.trim()),
+                                crate::encoding::strip_ansi_and_controls(stderr.trim())
                             ))
                         }
                     }
-                    Err(e) => Err(format!("Failed to execute update check '{cmd_str}': {e}")),
+                    Err(e) => Err(format!(
+                        "Failed to execute update check '{cmd_str}': {}",
+                        crate::encoding::strip_ansi_and_controls(&e.to_string())
+                    )),
                 }
             } else {
                 // Interactive installation/upgrade: MUST inherit stdio for sudo passwords and [y/N] prompts!
@@ -621,7 +627,8 @@ pub fn execute_package_manager_action(
                         }
                     }
                     Err(e) => Err(format!(
-                        "Failed to spawn package manager upgrade command '{cmd_str}': {e}"
+                        "Failed to spawn package manager upgrade command '{cmd_str}': {}",
+                        crate::encoding::strip_ansi_and_controls(&e.to_string())
                     )),
                 }
             }
@@ -2290,19 +2297,30 @@ pub fn execute_git_update(status: &GitRepoStatus) -> Result<String, String> {
     let pull_out = Command::new("git")
         .args(["pull", "--ff-only", "origin", target_ref])
         .output()
-        .map_err(|e| format!("Failed to invoke `git pull`: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "Failed to invoke `git pull`: {}",
+                crate::encoding::strip_ansi_and_controls(&e.to_string())
+            )
+        })?;
 
     if !pull_out.status.success() {
         let stderr = String::from_utf8_lossy(&pull_out.stderr).to_string();
-        return Err(format!("`git pull` failed:\n{}", stderr.trim()));
+        return Err(format!(
+            "`git pull` failed:\n{}",
+            crate::encoding::strip_ansi_and_controls(stderr.trim())
+        ));
     }
 
-    let mut result_msg = String::from_utf8_lossy(&pull_out.stdout).trim().to_string();
+    let mut result_msg =
+        crate::encoding::strip_ansi_and_controls(String::from_utf8_lossy(&pull_out.stdout).trim());
 
     let new_commit = Command::new("git")
         .args(["rev-parse", "--short", "HEAD"])
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .map(|o| {
+            crate::encoding::strip_ansi_and_controls(String::from_utf8_lossy(&o.stdout).trim())
+        })
         .unwrap_or_else(|_| "unknown".to_string());
 
     result_msg.push_str(&format!(
@@ -2341,7 +2359,9 @@ pub fn execute_git_update(status: &GitRepoStatus) -> Result<String, String> {
                             if let Ok(()) = atomic_replace_binary(&cur_exe, &bytes) {
                                 result_msg.push_str(&format!(
                                     "\n\x1b[1;32m✓ Atomically updated active binary at {}\x1b[0m",
-                                    cur_exe.display()
+                                    crate::encoding::strip_ansi_and_controls(
+                                        &cur_exe.display().to_string()
+                                    )
                                 ));
                             }
                         }
@@ -2352,11 +2372,16 @@ pub fn execute_git_update(status: &GitRepoStatus) -> Result<String, String> {
                 let err = String::from_utf8_lossy(&bo.stderr);
                 result_msg.push_str(&format!(
                     "\n\x1b[1;33m⚠️  Binary rebuild returned non-zero. Run manually: `cargo build --release`\n{}\x1b[0m",
-                    err.lines().take(5).collect::<Vec<_>>().join("\n")
+                    crate::encoding::strip_ansi_and_controls(
+                        &err.lines().take(5).collect::<Vec<_>>().join("\n")
+                    )
                 ));
             }
             Err(e) => {
-                result_msg.push_str(&format!("\n\x1b[1;33m⚠️  Could not run cargo: {e}\x1b[0m"));
+                result_msg.push_str(&format!(
+                    "\n\x1b[1;33m⚠️  Could not run cargo: {}\x1b[0m",
+                    crate::encoding::strip_ansi_and_controls(&e.to_string())
+                ));
             }
         }
     } else {

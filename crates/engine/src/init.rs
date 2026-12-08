@@ -739,6 +739,7 @@ $__ForgumConfig = if ($env:FORGUM_CONFIG) {{
     $__candidateDirs = @()
     if ($env:USERPROFILE) {{ $__candidateDirs += (Join-Path $env:USERPROFILE '.config\forgum') }}
     if ($env:HOME) {{ $__candidateDirs += (Join-Path $env:HOME '.config\forgum') }}
+    if ($env:APPDATA) {{ $__candidateDirs += (Join-Path $env:APPDATA '.config\forgum') }}
     $__foundCfg = $null
     foreach ($d in $__candidateDirs) {{
         if (Test-Path $d) {{
@@ -756,6 +757,10 @@ $__ForgumConfig = if ($env:FORGUM_CONFIG) {{
         $__foundCfg
     }} elseif ($env:USERPROFILE) {{
         Join-Path $env:USERPROFILE '.config\forgum\config.json'
+    }} elseif ($env:HOME) {{
+        Join-Path $env:HOME '.config\forgum\config.json'
+    }} elseif ($env:APPDATA) {{
+        Join-Path $env:APPDATA '.config\forgum\config.json'
     }} else {{
         'C:\.config\forgum\config.json'
     }}
@@ -964,6 +969,7 @@ $__ForgumConfig = if ($env:FORGUM_CONFIG) {{
     $__candidateDirs = @()
     if ($env:USERPROFILE) {{ $__candidateDirs += (Join-Path $env:USERPROFILE '.config\forgum') }}
     if ($env:HOME) {{ $__candidateDirs += (Join-Path $env:HOME '.config\forgum') }}
+    if ($env:APPDATA) {{ $__candidateDirs += (Join-Path $env:APPDATA '.config\forgum') }}
     $__foundCfg = $null
     foreach ($d in $__candidateDirs) {{
         if (Test-Path $d) {{
@@ -981,6 +987,10 @@ $__ForgumConfig = if ($env:FORGUM_CONFIG) {{
         $__foundCfg
     }} elseif ($env:USERPROFILE) {{
         Join-Path $env:USERPROFILE '.config\forgum\config.json'
+    }} elseif ($env:HOME) {{
+        Join-Path $env:HOME '.config\forgum\config.json'
+    }} elseif ($env:APPDATA) {{
+        Join-Path $env:APPDATA '.config\forgum\config.json'
     }} else {{
         'C:\.config\forgum\config.json'
     }}
@@ -1491,11 +1501,18 @@ mod tests {
     }
 
     #[test]
-    fn pwsh_hook_config_root_probe_excludes_appdata() {
+    fn pwsh_hook_config_root_probe_includes_appdata_config_fallback() {
         let hook = generate_hook(Shell::Pwsh, "C:\\forgum-engine.exe");
+        // P-9: paths.rs Windows order is USERPROFILE -> HOME -> APPDATA
+        // (all under .config\forgum); the legacy APPDATA\Forgum root must
+        // never be probed as a config location.
         assert!(
-            !hook.contains("$env:APPDATA"),
-            "pwsh hook must not probe $env:APPDATA as a config root:\n{hook}"
+            hook.contains(".config\\forgum") && hook.contains("$env:APPDATA"),
+            "pwsh hook must probe the APPDATA .config\\forgum fallback:\n{hook}"
+        );
+        assert!(
+            !hook.contains("APPDATA\\Forgum"),
+            "pwsh hook must not probe the legacy APPDATA\\Forgum root:\n{hook}"
         );
         assert!(
             hook.contains("$env:USERPROFILE"),
@@ -1528,11 +1545,15 @@ mod tests {
     }
 
     #[test]
-    fn powershell_hook_config_root_probe_excludes_appdata() {
+    fn powershell_hook_config_root_probe_includes_appdata_config_fallback() {
         let hook = generate_hook(Shell::PowerShell, "C:\\forgum-engine.exe");
         assert!(
-            !hook.contains("$env:APPDATA"),
-            "powershell hook must not probe $env:APPDATA as a config root:\n{hook}"
+            hook.contains(".config\\forgum") && hook.contains("$env:APPDATA"),
+            "powershell hook must probe the APPDATA .config\\forgum fallback:\n{hook}"
+        );
+        assert!(
+            !hook.contains("APPDATA\\Forgum"),
+            "powershell hook must not probe the legacy APPDATA\\Forgum root:\n{hook}"
         );
         assert!(
             hook.contains("$env:USERPROFILE"),

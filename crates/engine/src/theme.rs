@@ -16,11 +16,15 @@ pub struct Theme {
 impl Theme {
     pub fn load(path: &Path) -> Result<Self, String> {
         let display_path = crate::sanitize::terminal_text_single_line(&path.display().to_string());
-        let bytes = fs::read(path).map_err(|e| format!("failed to read {display_path}: {e}"))?;
+        // NB: the io/parse errors also embed the (raw) path — sanitize
+        // them too, not just `display_path`.
+        let sl = crate::sanitize::terminal_text_single_line;
+        let bytes = fs::read(path)
+            .map_err(|e| format!("failed to read {display_path}: {}", sl(&e.to_string())))?;
         let text = std::str::from_utf8(&bytes)
-            .map_err(|e| format!("invalid UTF-8 in {display_path}: {e}"))?;
+            .map_err(|e| format!("invalid UTF-8 in {display_path}: {}", sl(&e.to_string())))?;
         let mut theme: Self = serde_json::from_str(text)
-            .map_err(|e| format!("invalid JSON in {display_path}: {e}"))?;
+            .map_err(|e| format!("invalid JSON in {display_path}: {}", sl(&e.to_string())))?;
         // S-4: theme fields flow into IPC/renderer sinks — neutralize at
         // load so a crafted theme file cannot inject terminal escapes.
         theme.effect = theme

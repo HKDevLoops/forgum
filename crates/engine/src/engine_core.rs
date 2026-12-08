@@ -323,8 +323,9 @@ pub struct FramePacer {
 pub type LiquidFrameGovernor = FramePacer;
 
 impl FramePacer {
-    /// Frame period for `fps` (clamped to 1..=1000), integer nanoseconds so
-    /// 60/120/144/240 Hz targets are exact to the nanosecond.
+    /// Frame period for `fps` (clamped to 1..=1000), in integer
+    /// nanoseconds. Truncated, not exact: 60 FPS is 1e9/60 = 16,666,666 ns
+    /// (the true period is 16,666,666.67 ns).
     #[must_use]
     pub const fn period_for_fps(fps: u32) -> Duration {
         let safe_fps = if fps == 0 {
@@ -364,10 +365,12 @@ impl FramePacer {
     }
 
     /// Pacer with an explicit spin-tail window (tests/diagnostics).
+    /// The window is capped at half the period: a spin window equal to
+    /// the whole period would busy-loop 100% of a core (I-R6).
     #[must_use]
     pub fn with_spin_window(fps: u32, spin_window: Duration) -> Self {
         let mut pacer = Self::new(fps);
-        pacer.spin_window = spin_window.min(pacer.target_period);
+        pacer.spin_window = spin_window.min(pacer.target_period / 2);
         pacer
     }
 
@@ -407,6 +410,12 @@ impl FramePacer {
     pub fn resync(&mut self, now: Instant) {
         self.next_deadline = now + self.target_period;
         self.last_instant = now;
+        // Keep the two clocks in sync (same invariant as drain_fixed's
+        // excess clamp): the un-stepped accumulator remainder was
+        // already added to elapsed_secs, so dropping it here would
+        // leave elapsed-scenery ahead of stepped physics by up to one
+        // fixed step per resync, accumulating across pause/resume.
+        self.elapsed_secs = (self.elapsed_secs - self.accumulator).max(0.0);
         self.accumulator = 0.0;
         self.resync_count = self.resync_count.saturating_add(1);
     }
@@ -1117,7 +1126,11 @@ impl SimState {
                 self.need_full_redraw = true;
             }
             ControlMsg::ColorMode(mode) => {
-                self.config.color_mode = crate::sanitize::terminal_text_single_line(mode);
+                // Compare the SANITIZED mode below: comparing the raw
+                // socket string would miss the natural-palette refresh
+                // for a mode carrying a stripped control payload.
+                let mode = crate::sanitize::terminal_text_single_line(mode);
+                self.config.color_mode = mode.clone();
                 if (mode == "natural"
                     || mode == "animal"
                     || mode == "default"
@@ -1352,12 +1365,18 @@ fn resolve_subcell_mode(config: &SceneConfig) -> crate::framebuffer::SubCellMode
     let requested =
         crate::framebuffer::SubCellMode::parse(config.render_mode.as_deref().unwrap_or("ascii"));
     if requested != crate::framebuffer::SubCellMode::Ascii1x1 {
-        eprintln!(
-            "\x1b[33m[WARN]\x1b[0m Sub-cell render mode '{}' requires a pixel-resolution framebuffer (not yet wired to the scene); falling back to 1x1 ASCII full-viewport rendering.",
-            crate::sanitize::terminal_text_single_line(
-                config.render_mode.as_deref().unwrap_or("")
-            )
-        );
+        // Warn once per process: this resolver runs from several
+        // RenderState constructors, and repeating the warning (often
+        // after alt-screen entry, where it is at best wasted) is noise.
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| {
+            eprintln!(
+                "\x1b[33m[WARN]\x1b[0m Sub-cell render mode '{}' requires a pixel-resolution framebuffer (not yet wired to the scene); falling back to 1x1 ASCII full-viewport rendering.",
+                crate::sanitize::terminal_text_single_line(
+                    config.render_mode.as_deref().unwrap_or("")
+                )
+            );
+        });
     }
     crate::framebuffer::SubCellMode::Ascii1x1
 }
@@ -2491,6 +2510,44 @@ mod tests {
         // ColorMode hot-swap
         sim.handle_hot_swap(&ControlMsg::ColorMode("rainbow".into()));
         assert_eq!(sim.config.color_mode, "rainbow");
+
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn sim_hot_swap_neutralizes_osc52_in_eyes_tongue_effect_colormode() {
+        // R-7: control-socket payloads must be neutralized at EVERY
+        // hot-swap arm, not just Text/Think. A raw ESC]52;...BEL over
+        // the IPC socket must never be stored (it is later expanded
+        // into cow art / emitted verbatim by the renderer).
+        use crate::sanitize::test_helpers::{
+            assert_no_singleline_injection, assert_no_terminal_injection, poisoned,
+        };
+        let _guard = crate::color::ANISO_TEST_LOCK.lock().unwrap();
+        let data_dir = std::env::temp_dir().join("forgum_test_hot_swap_poison");
+        let _ = std::fs::create_dir_all(&data_dir);
+        let config = SceneConfig::default();
+        let cow_dna = CowDna::default();
+        let active = Arc::new(std::sync::RwLock::new(String::new()));
+        let mut sim = SimState::new(&config, 40, 12, cow_dna, 0, None, data_dir.clone(), active);
+
+        sim.handle_hot_swap(&ControlMsg::Eyes(poisoned("^^")));
+        assert_no_singleline_injection(&sim.config.eyes);
+        assert!(sim.config.eyes.contains("^^"));
+
+        sim.handle_hot_swap(&ControlMsg::Tongue(poisoned("U ")));
+        assert_no_singleline_injection(&sim.config.tongue);
+        assert!(sim.config.tongue.contains("U"));
+
+        sim.handle_hot_swap(&ControlMsg::Effect(poisoned("walk")));
+        assert_no_terminal_injection(&sim.config.effect);
+        assert!(sim.config.effect.contains("walk"));
+
+        // ColorMode: the poisoned "natural" must ALSO match the
+        // sanitized comparison (natural palette refresh branch).
+        sim.handle_hot_swap(&ControlMsg::ColorMode(poisoned("natural")));
+        assert_no_singleline_injection(&sim.config.color_mode);
+        assert_eq!(sim.config.color_mode, "natural");
 
         let _ = std::fs::remove_dir_all(&data_dir);
     }

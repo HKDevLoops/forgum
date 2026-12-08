@@ -281,7 +281,7 @@ fn default_config_dir() -> PathBuf {
         return PathBuf::from(home).join("forgum");
     }
     if let Some(home) = env_dir_candidate("HOME") {
-        return PathBuf::from(home).join(".config").join("forgum");
+        return home.join(".config").join("forgum");
     }
     PathBuf::from("/tmp/.config/forgum")
 }
@@ -335,13 +335,13 @@ fn default_log_dir() -> PathBuf {
 #[cfg(windows)]
 fn default_config_dir() -> PathBuf {
     if let Some(userprofile) = env_dir_candidate("USERPROFILE") {
-        return PathBuf::from(userprofile).join(".config").join("forgum");
+        return userprofile.join(".config").join("forgum");
     }
     if let Some(home) = env_dir_candidate("HOME") {
-        return PathBuf::from(home).join(".config").join("forgum");
+        return home.join(".config").join("forgum");
     }
     if let Some(appdata) = env_dir_candidate("APPDATA") {
-        return PathBuf::from(appdata).join(".config").join("forgum");
+        return appdata.join(".config").join("forgum");
     }
     PathBuf::from("C:\\.config\\forgum")
 }
@@ -393,11 +393,11 @@ fn ensure_dir(path: PathBuf) -> Result<PathBuf, PlatformError> {
 pub fn home_dir() -> Option<PathBuf> {
     #[cfg(unix)]
     {
-        env_dir_candidate("HOME").map(PathBuf::from)
+        env_dir_candidate("HOME")
     }
     #[cfg(windows)]
     {
-        env_dir_candidate("USERPROFILE").map(PathBuf::from)
+        env_dir_candidate("USERPROFILE")
     }
 }
 
@@ -630,16 +630,13 @@ const MIGRATION_MARKER: &str = ".forgum-migrated-v1";
 fn legacy_source_dirs() -> Vec<(PathBuf, &'static str)> {
     let mut sources = Vec::new();
     if let Some(p) = env_dir_candidate("APPDATA") {
-        sources.push((PathBuf::from(p).join("Forgum"), "APPDATA-Forgum"));
+        sources.push((p.join("Forgum"), "APPDATA-Forgum"));
     }
     if let Some(p) = env_dir_candidate("LOCALAPPDATA") {
-        sources.push((
-            PathBuf::from(p).join("Forgum").join("Logs"),
-            "LOCALAPPDATA-Forgum-Logs",
-        ));
+        sources.push((p.join("Forgum").join("Logs"), "LOCALAPPDATA-Forgum-Logs"));
     }
     if let Some(p) = env_dir_candidate("TEMP") {
-        sources.push((PathBuf::from(p).join("Forgum"), "TEMP-Forgum"));
+        sources.push((p.join("Forgum"), "TEMP-Forgum"));
     }
     sources
 }
@@ -686,6 +683,15 @@ fn copy_merge_missing_at(
         return Ok(());
     }
     if ft.is_dir() {
+        // P-1 residual: a planted symlinked destination directory must
+        // never be followed by create_dir_all/recursion into it.
+        if std::fs::symlink_metadata(dst)
+            .map(|md| md.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            skipped.push(dst.to_path_buf());
+            return Ok(());
+        }
         std::fs::create_dir_all(dst)?;
         let mut first_err: Option<std::io::Error> = None;
         for entry in std::fs::read_dir(src)? {
@@ -877,19 +883,25 @@ fn migrate_legacy_dirs_into(
         for (src, label) in &existing {
             let mut backup_skipped = Vec::new();
             if let Err(e) = copy_merge_missing(src, &backup.join(label), &mut backup_skipped) {
-                eprintln!("forgum: legacy backup of {} failed: {e}", src.display());
+                eprintln!(
+                    "forgum: legacy backup of {} failed: {}",
+                    crate::encoding::strip_ansi_and_controls(&src.display().to_string()),
+                    crate::encoding::strip_ansi_and_controls(&e.to_string())
+                );
                 any_failure = true;
             }
             if !backup_skipped.is_empty() {
                 eprintln!(
                     "forgum: legacy backup of {} skipped {} item(s) (links/conflicts): {}",
-                    src.display(),
+                    crate::encoding::strip_ansi_and_controls(&src.display().to_string()),
                     backup_skipped.len(),
-                    backup_skipped
-                        .iter()
-                        .map(|p| p.display().to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    crate::encoding::strip_ansi_and_controls(
+                        &backup_skipped
+                            .iter()
+                            .map(|p| p.display().to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
                 );
             }
         }
@@ -900,8 +912,9 @@ fn migrate_legacy_dirs_into(
             let mut run = |item_src: &Path, item_dst: &Path, skipped: &mut Vec<PathBuf>| {
                 if let Err(e) = copy_merge_missing(item_src, item_dst, skipped) {
                     eprintln!(
-                        "forgum: legacy migration of {} failed: {e}",
-                        item_src.display()
+                        "forgum: legacy migration of {} failed: {}",
+                        crate::encoding::strip_ansi_and_controls(&item_src.display().to_string()),
+                        crate::encoding::strip_ansi_and_controls(&e.to_string())
                     );
                     any_failure = true;
                 }
@@ -919,17 +932,28 @@ fn migrate_legacy_dirs_into(
                         &root.join("thought_state.json"),
                         &mut skipped,
                     );
-                    // P-5: legacy Windows config location.
-                    run(
-                        &src.join("config.json"),
-                        &root.join("config.json"),
-                        &mut skipped,
-                    );
-                    run(
-                        &src.join("config.toml"),
-                        &root.join("config.toml"),
-                        &mut skipped,
-                    );
+                    // P-5: legacy Windows config location. N-3: never
+                    // create the mutually-exclusive config.json +
+                    // config.toml pair that detect_config_file rejects —
+                    // merge at most one, preferring json, and never add
+                    // a second format beside a pre-existing destination
+                    // config.
+                    let dst_present =
+                        |name: &str| std::fs::symlink_metadata(root.join(name)).is_ok();
+                    if !dst_present("config.toml") {
+                        run(
+                            &src.join("config.json"),
+                            &root.join("config.json"),
+                            &mut skipped,
+                        );
+                    }
+                    if !dst_present("config.json") {
+                        run(
+                            &src.join("config.toml"),
+                            &root.join("config.toml"),
+                            &mut skipped,
+                        );
+                    }
                 }
                 "LOCALAPPDATA-Forgum-Logs" => {
                     run(src, logs_dir, &mut skipped);
@@ -960,7 +984,14 @@ fn migrate_legacy_dirs_into(
                 _ => {}
             }
         }
-        let _ = std::fs::write(root.join("legacy-backup").join(".last-stamp"), &stamp);
+        // N-2: never write through a planted symlink at .last-stamp.
+        let stamp_file = root.join("legacy-backup").join(".last-stamp");
+        if !std::fs::symlink_metadata(&stamp_file)
+            .map(|md| md.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            let _ = std::fs::write(&stamp_file, &stamp);
+        }
     }
 
     if !skipped.is_empty() {
@@ -968,11 +999,13 @@ fn migrate_legacy_dirs_into(
         eprintln!(
             "forgum: legacy migration kept {} existing file(s) in the new root (skipped): {}",
             skipped.len(),
-            list.join(", ")
+            crate::encoding::strip_ansi_and_controls(&list.join(", "))
         );
     }
 
-    drop(claim_guard);
+    // P-3 residual: hold the claim until AFTER the marker is written —
+    // releasing it first reopened a window where a second process could
+    // re-run the migration between our copies and our marker.
     if any_failure {
         // P-2: no marker — the next start retries the whole migration.
         eprintln!("forgum: legacy migration incomplete (see above); will retry on next start");
@@ -987,6 +1020,7 @@ fn migrate_legacy_dirs_into(
     {
         Ok(_) | Err(_) => {}
     }
+    drop(claim_guard);
     skipped.len()
 }
 
@@ -995,21 +1029,30 @@ fn migrate_legacy_dirs_into(
 #[cfg(windows)]
 struct MigrationClaim {
     path: PathBuf,
+    // P-3 residual: ownership token. A >60 s migration can be stolen by
+    // a second process; the original holder's Drop must not delete the
+    // stealer's fresh claim, so Drop removes the file only when its
+    // contents still carry OUR token.
+    token: String,
 }
 
 #[cfg(windows)]
 impl MigrationClaim {
     fn acquire(path: &Path) -> Option<Self> {
+        use std::io::Write as _;
+        let token = format!("{}-{}", std::process::id(), utc_now_compact());
         for attempt in 0..2 {
             match std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(path)
             {
-                Ok(_) => {
+                Ok(mut f) => {
+                    let _ = f.write_all(token.as_bytes());
                     return Some(Self {
                         path: path.to_path_buf(),
-                    })
+                        token,
+                    });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     if attempt == 1 {
@@ -1035,7 +1078,15 @@ impl MigrationClaim {
 #[cfg(windows)]
 impl Drop for MigrationClaim {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        // Only remove the claim file if it is still ours (a stealer that
+        // took over a >60 s claim wrote its own token; deleting it
+        // would break the mutual exclusion for the NEXT starter).
+        let ours = std::fs::read_to_string(&self.path)
+            .map(|c| c.trim() == self.token)
+            .unwrap_or(false);
+        if ours {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -1455,6 +1506,34 @@ mod tests {
             "{\"cow\":\"tux\"}"
         );
         assert!(root.join("runtime").join("DAEMON-UP.JSON").is_file());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn migration_merges_at_most_one_config_format() {
+        // N-3: a legacy tree carrying BOTH config.json and config.toml
+        // must not produce the mutually-exclusive pair in the new root
+        // (detect_config_file rejects both-present and config load
+        // would brick on next start). json wins; toml stays in backup.
+        let _guard = env_lock().lock().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let _env = WinEnvGuard::isolate(tmp.path());
+        let t = tmp.path();
+        let root = t.join("home").join(".config").join("forgum");
+        let appdata_forgum = t.join("appdata").join("Forgum");
+        std::fs::create_dir_all(&appdata_forgum).unwrap();
+        std::fs::write(appdata_forgum.join("config.json"), "{\"cow\":\"tux\"}").unwrap();
+        std::fs::write(appdata_forgum.join("config.toml"), "cow = \"tux\"\n").unwrap();
+
+        let _ = migrate_legacy_dirs();
+        assert_eq!(
+            std::fs::read_to_string(root.join("config.json")).unwrap(),
+            "{\"cow\":\"tux\"}"
+        );
+        assert!(
+            !root.join("config.toml").exists(),
+            "both-present pair must never be created (detect_config_file rejects it)"
+        );
     }
 
     #[test]

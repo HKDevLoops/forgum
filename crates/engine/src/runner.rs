@@ -20,6 +20,20 @@ use forgum_platform::{data_dir, OutputHandle, ShutdownFlag};
 
 const PROGRAM: &str = "forgum";
 
+/// CWE-150: render an error's `Display` text safely for a terminal echo.
+/// Error strings routinely embed filesystem paths, git state and child
+/// process output, so every `{e}`/`{err}` sink routes through here.
+fn err_text(e: &impl std::fmt::Display) -> String {
+    crate::sanitize::terminal_text(&e.to_string())
+}
+
+/// CWE-150: render a filesystem path safely for a single-line terminal
+/// echo (doctor/status/completions listings embed `display()` paths,
+/// which are externally influenceable via cwd/home directory names).
+fn path_text(p: &std::path::Path) -> String {
+    crate::sanitize::terminal_text_single_line(&p.display().to_string())
+}
+
 fn is_list_query(s: &str) -> bool {
     let s = s.trim();
     s.eq_ignore_ascii_case("list")
@@ -260,7 +274,7 @@ fn run_inner() -> ExitCode {
             let data = match data_dir() {
                 Ok(d) => d,
                 Err(e) => {
-                    eprintln!("{PROGRAM}: cannot find data directory: {e}");
+                    eprintln!("{PROGRAM}: cannot find data directory: {}", err_text(&e));
                     return ExitCode::from(78);
                 }
             };
@@ -665,7 +679,7 @@ fn run_inner() -> ExitCode {
                 let cfg_dir = match config_dir() {
                     Ok(d) => d,
                     Err(e) => {
-                        eprintln!("{PROGRAM}: cannot resolve config dir: {e}");
+                        eprintln!("{PROGRAM}: cannot resolve config dir: {}", err_text(&e));
                         return ExitCode::from(78);
                     }
                 };
@@ -692,7 +706,7 @@ fn run_inner() -> ExitCode {
                 match forgum_platform::detect_config_file(args.config.as_deref()) {
                     Ok(pair) => pair,
                     Err(e) => {
-                        eprintln!("{PROGRAM}: configuration error: {e}");
+                        eprintln!("{PROGRAM}: configuration error: {}", err_text(&e));
                         return ExitCode::from(e.exit_code() as u8);
                     }
                 };
@@ -743,7 +757,7 @@ fn run_inner() -> ExitCode {
                         return ExitCode::from(1);
                     }
                     if let Err(e) = write_config_file(&cfg_path, &cfg, cfg_format) {
-                        eprintln!("{PROGRAM}: cannot write config: {e}");
+                        eprintln!("{PROGRAM}: cannot write config: {}", err_text(&e));
                         return ExitCode::from(e.exit_code() as u8);
                     }
                     println!(
@@ -805,7 +819,7 @@ fn run_inner() -> ExitCode {
                 match forgum_engine::logger::open_log_in_system(false) {
                     Ok(_) => return ExitCode::SUCCESS,
                     Err(e) => {
-                        eprintln!("{PROGRAM}: unable to open log viewer: {e}");
+                        eprintln!("{PROGRAM}: unable to open log viewer: {}", err_text(&e));
                         return ExitCode::from(1);
                     }
                 }
@@ -822,7 +836,7 @@ fn run_inner() -> ExitCode {
                         return ExitCode::SUCCESS;
                     }
                     Err(e) => {
-                        eprintln!("{PROGRAM}: error reading raw log: {e}");
+                        eprintln!("{PROGRAM}: error reading raw log: {}", err_text(&e));
                         return ExitCode::from(1);
                     }
                 }
@@ -830,7 +844,7 @@ fn run_inner() -> ExitCode {
 
             if clear {
                 if let Err(e) = forgum_engine::logger::clear_logs() {
-                    eprintln!("{PROGRAM}: cannot clear logs: {e}");
+                    eprintln!("{PROGRAM}: cannot clear logs: {}", err_text(&e));
                     return ExitCode::from(1);
                 }
                 println!("Logs truncated. Pasture is clean.");
@@ -843,7 +857,7 @@ fn run_inner() -> ExitCode {
             let mut entries = match forgum_engine::logger::read_recent_logs(lines, min_level) {
                 Ok(e) => e,
                 Err(err) => {
-                    eprintln!("{PROGRAM}: error reading logs: {err}");
+                    eprintln!("{PROGRAM}: error reading logs: {}", err_text(&err));
                     return ExitCode::from(1);
                 }
             };
@@ -920,7 +934,7 @@ fn run_inner() -> ExitCode {
             let entries = match forgum_engine::logger::read_recent_logs(lines, None) {
                 Ok(e) => e,
                 Err(err) => {
-                    eprintln!("{PROGRAM}: error reading logs: {err}");
+                    eprintln!("{PROGRAM}: error reading logs: {}", err_text(&err));
                     return ExitCode::from(1);
                 }
             };
@@ -944,7 +958,7 @@ fn run_inner() -> ExitCode {
                     {
                         Ok(()) => ExitCode::SUCCESS,
                         Err(e) => {
-                            eprintln!("{PROGRAM}: completions update error: {e}");
+                            eprintln!("{PROGRAM}: completions update error: {}", err_text(&e));
                             ExitCode::from(71)
                         }
                     }
@@ -957,7 +971,7 @@ fn run_inner() -> ExitCode {
                         let path_str = item
                             .script_path
                             .as_ref()
-                            .map(|p| p.display().to_string())
+                            .map(|p| path_text(p))
                             .unwrap_or_else(|| "N/A".to_string());
                         println!(
                             "  {:<14} {:<34} \x1b[90m({})\x1b[0m",
@@ -986,7 +1000,10 @@ fn run_inner() -> ExitCode {
                                 ExitCode::SUCCESS
                             }
                             Err(e) => {
-                                eprintln!("{PROGRAM}: completions installation error: {e}");
+                                eprintln!(
+                                    "{PROGRAM}: completions installation error: {}",
+                                    err_text(&e)
+                                );
                                 ExitCode::from(71)
                             }
                         }
@@ -997,7 +1014,10 @@ fn run_inner() -> ExitCode {
                         ) {
                             Ok(()) => ExitCode::SUCCESS,
                             Err(e) => {
-                                eprintln!("{PROGRAM}: completions generation error: {e}");
+                                eprintln!(
+                                    "{PROGRAM}: completions generation error: {}",
+                                    err_text(&e)
+                                );
                                 ExitCode::from(71)
                             }
                         }
@@ -1027,10 +1047,10 @@ fn run_inner() -> ExitCode {
                 .and_then(|p| p.to_str().map(String::from))
                 .unwrap_or_else(|| "forgum".to_string());
             let config_info = forgum_platform::detect_config_file(args.config.as_deref())
-                .map(|(p, fmt)| format!("{} ({})", p.display(), fmt.display_name()))
-                .unwrap_or_else(|e| format!("(error: {e})"));
+                .map(|(p, fmt)| format!("{} ({})", path_text(&p), fmt.display_name()))
+                .unwrap_or_else(|e| format!("(error: {})", err_text(&e)));
             let log_dir_info = forgum_platform::log_dir()
-                .map(|d| d.display().to_string())
+                .map(|d| path_text(&d))
                 .unwrap_or_else(|_| "unknown".to_string());
             let cows_dir = forgum_platform::data_dir()
                 .ok()
@@ -1056,7 +1076,10 @@ fn run_inner() -> ExitCode {
                 &["render".to_string()],
             );
             let native_status = if let Some(plan) = native_plan {
-                format!("available ({})", plan.program)
+                format!(
+                    "available ({})",
+                    crate::sanitize::terminal_text_single_line(&plan.program)
+                )
             } else {
                 "none".to_string()
             };
@@ -1066,7 +1089,10 @@ fn run_inner() -> ExitCode {
                 std::env::consts::OS,
                 std::env::consts::ARCH
             );
-            println!("Engine:     {}", engine_path);
+            println!(
+                "Engine:     {}",
+                crate::sanitize::terminal_text_single_line(&engine_path)
+            );
             println!("Config:     {}", config_info);
             println!("Logs:       {}", log_dir_info);
             println!("Terminal:   {}x{}", caps.width, caps.height);
@@ -1121,10 +1147,7 @@ fn run_inner() -> ExitCode {
                 println!(
                     "Cows:       {} loaded (from disk: {})",
                     disk_cow_count,
-                    cows_dir
-                        .as_ref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_default()
+                    cows_dir.as_ref().map(|p| path_text(p)).unwrap_or_default()
                 );
             } else {
                 println!("Cows:       {} loaded (built-in embedded)", cow_count);
@@ -1149,7 +1172,10 @@ fn run_inner() -> ExitCode {
                 match serde_json::to_string_pretty(&report) {
                     Ok(out) => println!("{out}"),
                     Err(e) => {
-                        eprintln!("{PROGRAM}: failed to serialize health report: {e}");
+                        eprintln!(
+                            "{PROGRAM}: failed to serialize health report: {}",
+                            err_text(&e)
+                        );
                         return ExitCode::from(65);
                     }
                 }
@@ -1308,7 +1334,7 @@ fn run_inner() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("{PROGRAM}: herd stop: {e}");
+                    eprintln!("{PROGRAM}: herd stop: {}", err_text(&e));
                     ExitCode::from(1)
                 }
             }
@@ -1330,7 +1356,7 @@ fn run_inner() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("{PROGRAM}: herd effect: {e}");
+                    eprintln!("{PROGRAM}: herd effect: {}", err_text(&e));
                     ExitCode::from(1)
                 }
             }
@@ -1347,7 +1373,7 @@ fn run_inner() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("{PROGRAM}: herd cow: {e}");
+                    eprintln!("{PROGRAM}: herd cow: {}", err_text(&e));
                     ExitCode::from(1)
                 }
             }
@@ -1364,7 +1390,7 @@ fn run_inner() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("{PROGRAM}: herd eyes: {e}");
+                    eprintln!("{PROGRAM}: herd eyes: {}", err_text(&e));
                     ExitCode::from(1)
                 }
             }
@@ -1386,7 +1412,7 @@ fn run_inner() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("{PROGRAM}: herd tongue: {e}");
+                    eprintln!("{PROGRAM}: herd tongue: {}", err_text(&e));
                     ExitCode::from(1)
                 }
             }
@@ -1403,7 +1429,7 @@ fn run_inner() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("{PROGRAM}: herd color: {e}");
+                    eprintln!("{PROGRAM}: herd color: {}", err_text(&e));
                     ExitCode::from(1)
                 }
             }
@@ -1425,7 +1451,7 @@ fn run_inner() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("{PROGRAM}: herd speed: {e}");
+                    eprintln!("{PROGRAM}: herd speed: {}", err_text(&e));
                     ExitCode::from(1)
                 }
             }
@@ -1442,7 +1468,7 @@ fn run_inner() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("{PROGRAM}: herd pause: {e}");
+                    eprintln!("{PROGRAM}: herd pause: {}", err_text(&e));
                     ExitCode::from(1)
                 }
             }
@@ -1459,7 +1485,7 @@ fn run_inner() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("{PROGRAM}: herd resume: {e}");
+                    eprintln!("{PROGRAM}: herd resume: {}", err_text(&e));
                     ExitCode::from(1)
                 }
             }
@@ -1474,7 +1500,7 @@ fn run_inner() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{PROGRAM}: herd quiet: {e}");
+                eprintln!("{PROGRAM}: herd quiet: {}", err_text(&e));
                 ExitCode::from(1)
             }
         },
@@ -1549,13 +1575,13 @@ fn run_inner() -> ExitCode {
                             ExitCode::SUCCESS
                         }
                         Err(e) => {
-                            eprintln!("{PROGRAM}: theme apply: {e}");
+                            eprintln!("{PROGRAM}: theme apply: {}", err_text(&e));
                             ExitCode::from(1)
                         }
                     }
                 }
                 Err(e) => {
-                    eprintln!("{PROGRAM}: theme apply: {e}");
+                    eprintln!("{PROGRAM}: theme apply: {}", err_text(&e));
                     ExitCode::from(1)
                 }
             }
@@ -1566,7 +1592,7 @@ fn run_inner() -> ExitCode {
             sub: cli::ThemeSub::Rotate { interval },
         }) => {
             if let Err(e) = forgum_engine::demo::run_theme_rotate(interval) {
-                eprintln!("{PROGRAM}: theme rotate: {e}");
+                eprintln!("{PROGRAM}: theme rotate: {}", err_text(&e));
                 return ExitCode::from(1);
             }
             ExitCode::SUCCESS
@@ -1596,7 +1622,7 @@ fn run_inner() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{PROGRAM}: herd follow: {e}");
+                eprintln!("{PROGRAM}: herd follow: {}", err_text(&e));
                 ExitCode::from(1)
             }
         },
@@ -1604,11 +1630,11 @@ fn run_inner() -> ExitCode {
         // ── demo ───────────────────────────────────────────────────
         Some(cli::Commands::Demo) => match forgum_engine::demo::run_demo() {
             Ok(output) => {
-                print!("{output}");
+                print!("{}", crate::sanitize::terminal_text(&output));
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("{PROGRAM}: demo: {e}");
+                eprintln!("{PROGRAM}: demo: {}", err_text(&e));
                 ExitCode::from(1)
             }
         },
@@ -1628,7 +1654,7 @@ fn run_inner() -> ExitCode {
                 let mut scene = match scene_result {
                     Ok(s) => s,
                     Err(e) => {
-                        eprintln!("{PROGRAM}: {e}");
+                        eprintln!("{PROGRAM}: {}", err_text(&e));
                         return ExitCode::from(65);
                     }
                 };
@@ -1812,14 +1838,14 @@ fn run_inner() -> ExitCode {
             let color_mode = match color.parse::<forgum_engine::image_ascii::ColorMode>() {
                 Ok(cm) => cm,
                 Err(e) => {
-                    eprintln!("{PROGRAM}: {e}");
+                    eprintln!("{PROGRAM}: {}", err_text(&e));
                     return ExitCode::from(64);
                 }
             };
             let ramp_style = match ramp.parse::<forgum_engine::image_ascii::LuminanceRamp>() {
                 Ok(r) => r,
                 Err(e) => {
-                    eprintln!("{PROGRAM}: {e}");
+                    eprintln!("{PROGRAM}: {}", err_text(&e));
                     return ExitCode::from(64);
                 }
             };
@@ -1830,14 +1856,16 @@ fn run_inner() -> ExitCode {
                         match forgum_engine::image_ascii::save_custom_cow(&cow_name, &cow_content) {
                             Ok(saved_path) => {
                                 println!(
-                                    "Saved custom mascot cow '{cow_name}' to {}",
-                                    saved_path.display()
+                                    "Saved custom mascot cow '{}' to {}",
+                                    crate::sanitize::terminal_text_single_line(&cow_name),
+                                    path_text(&saved_path)
                                 );
                                 if let Some(out_path) = output {
                                     if let Err(e) = std::fs::write(&out_path, &cow_content) {
                                         eprintln!(
-                                            "{PROGRAM}: failed to write output file {}: {e}",
-                                            out_path.display()
+                                            "{PROGRAM}: failed to write output file {}: {}",
+                                            path_text(&out_path),
+                                            err_text(&e)
                                         );
                                         return ExitCode::from(1);
                                     }
@@ -1845,13 +1873,16 @@ fn run_inner() -> ExitCode {
                                 ExitCode::SUCCESS
                             }
                             Err(e) => {
-                                eprintln!("{PROGRAM}: failed to save custom cow: {e}");
+                                eprintln!("{PROGRAM}: failed to save custom cow: {}", err_text(&e));
                                 ExitCode::from(1)
                             }
                         }
                     }
                     Err(e) => {
-                        eprintln!("{PROGRAM}: failed to convert image to cow: {e}");
+                        eprintln!(
+                            "{PROGRAM}: failed to convert image to cow: {}",
+                            err_text(&e)
+                        );
                         ExitCode::from(1)
                     }
                 }
@@ -1868,8 +1899,9 @@ fn run_inner() -> ExitCode {
                         if let Some(out_path) = output {
                             if let Err(e) = std::fs::write(&out_path, &ascii_art) {
                                 eprintln!(
-                                    "{PROGRAM}: failed to write output file {}: {e}",
-                                    out_path.display()
+                                    "{PROGRAM}: failed to write output file {}: {}",
+                                    path_text(&out_path),
+                                    err_text(&e)
                                 );
                                 return ExitCode::from(1);
                             }
@@ -1879,7 +1911,7 @@ fn run_inner() -> ExitCode {
                         ExitCode::SUCCESS
                     }
                     Err(e) => {
-                        eprintln!("{PROGRAM}: image conversion error: {e}");
+                        eprintln!("{PROGRAM}: image conversion error: {}", err_text(&e));
                         ExitCode::from(1)
                     }
                 }
@@ -2025,7 +2057,7 @@ fn run_inner() -> ExitCode {
             let data = match data_dir() {
                 Ok(d) => d,
                 Err(e) => {
-                    eprintln!("{PROGRAM}: cannot find data directory: {e}");
+                    eprintln!("{PROGRAM}: cannot find data directory: {}", err_text(&e));
                     return ExitCode::from(78);
                 }
             };
@@ -2075,7 +2107,7 @@ fn run_inner() -> ExitCode {
                 let mut scene = match scene_result {
                     Ok(s) => s,
                     Err(e) => {
-                        eprintln!("{PROGRAM}: {e}");
+                        eprintln!("{PROGRAM}: {}", err_text(&e));
                         return ExitCode::from(65);
                     }
                 };
@@ -2140,7 +2172,10 @@ fn run_inner() -> ExitCode {
                         ExitCode::SUCCESS
                     }
                     Err(e) => {
-                        eprintln!("\x1b[1;31m✗\x1b[0m Pack verification failed: {e}");
+                        eprintln!(
+                            "\x1b[1;31m✗\x1b[0m Pack verification failed: {}",
+                            err_text(&e)
+                        );
                         ExitCode::from(1)
                     }
                 }
@@ -2159,7 +2194,7 @@ fn run_inner() -> ExitCode {
                         ExitCode::SUCCESS
                     }
                     Err(e) => {
-                        eprintln!("{PROGRAM}: pack import: {e}");
+                        eprintln!("{PROGRAM}: pack import: {}", err_text(&e));
                         ExitCode::from(1)
                     }
                 }
@@ -2205,11 +2240,14 @@ fn run_inner() -> ExitCode {
             cli::PackSub::Remove { name } => {
                 match forgum_engine::pack_importer::remove_installed_pack(&name) {
                     Ok(()) => {
-                        println!("\x1b[1;32m✓\x1b[0m Successfully removed mascot pack '{name}'");
+                        println!(
+                            "\x1b[1;32m✓\x1b[0m Successfully removed mascot pack '{}'",
+                            crate::sanitize::terminal_text_single_line(&name)
+                        );
                         ExitCode::SUCCESS
                     }
                     Err(e) => {
-                        eprintln!("{PROGRAM}: pack remove: {e}");
+                        eprintln!("{PROGRAM}: pack remove: {}", err_text(&e));
                         ExitCode::from(1)
                     }
                 }
@@ -2341,7 +2379,7 @@ fn handle_status_command(args: &cli::Args) -> ExitCode {
     let (config_path_display, config_fmt_display) = match &detected_cfg {
         Ok((p, fmt)) => (
             crate::sanitize::terminal_text_single_line(&p.display().to_string()),
-            crate::sanitize::terminal_text_single_line(&fmt.display_name()),
+            crate::sanitize::terminal_text_single_line(fmt.display_name()),
         ),
         Err(e) => (
             format!(
@@ -2547,7 +2585,11 @@ fn handle_status_command(args: &cli::Args) -> ExitCode {
         .as_ref()
         .map(|d| d.name.as_str())
         .unwrap_or("CPU Native Kernel");
-    println!("  • Hardware Accel:   {accel_badge} ({dev_name}, policy: '{accel_mode_str}')");
+    println!(
+        "  • Hardware Accel:   {accel_badge} ({}, policy: '{}')",
+        crate::sanitize::terminal_text_single_line(dev_name),
+        crate::sanitize::terminal_text_single_line(accel_mode_str)
+    );
     let random_display = match &cfg.random {
         Some(forgum_platform::protocol::RandomSetting::Bool(true)) => {
             format!("{c_green}all (universally active on startup){c_reset}")
@@ -2556,10 +2598,18 @@ fn handle_status_command(args: &cli::Args) -> ExitCode {
             format!("{c_yellow}disabled{c_reset}")
         }
         Some(forgum_platform::protocol::RandomSetting::String(s)) => {
-            format!("{c_green}'{s}'{c_reset}")
+            format!(
+                "{c_green}'{}'{c_reset}",
+                crate::sanitize::terminal_text_single_line(s)
+            )
         }
         Some(forgum_platform::protocol::RandomSetting::List(l)) => {
-            format!("{c_green}'{}'{c_reset}", l.join(", "))
+            let joined = l
+                .iter()
+                .map(|i| crate::sanitize::terminal_text_single_line(i))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{c_green}'{joined}'{c_reset}")
         }
         None => format!("{c_yellow}disabled (default){c_reset}"),
     };
@@ -2601,10 +2651,10 @@ fn handle_channel_command(action: Option<&str>, name: Option<&str>) -> ExitCode 
                 println!(
                     "Receipt Location: {}",
                     forgum_platform::Receipt::file_path()
-                        .map(|p| p.display().to_string())
+                        .map(|p| path_text(&p))
                         .unwrap_or_else(|_| "unknown".to_string())
                 );
-                println!("Receipt Binary:   {}", r.bin_path.display());
+                println!("Receipt Binary:   {}", path_text(&r.bin_path));
             }
             println!("\nAvailable Channels:");
             for ch in forgum_platform::ReleaseChannel::ALL {
@@ -2650,7 +2700,7 @@ fn handle_channel_command(action: Option<&str>, name: Option<&str>) -> ExitCode 
     let target_channel = match target.parse::<forgum_platform::ReleaseChannel>() {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("{PROGRAM}: {e}");
+            eprintln!("{PROGRAM}: {}", err_text(&e));
             return ExitCode::from(1);
         }
     };
@@ -2664,14 +2714,14 @@ fn handle_channel_command(action: Option<&str>, name: Option<&str>) -> ExitCode 
             println!(
                 "  Updated receipt at: {}",
                 forgum_platform::Receipt::file_path()
-                    .map(|p| p.display().to_string())
+                    .map(|p| path_text(&p))
                     .unwrap_or_default()
             );
             println!("  Future `forgum update` calls will synchronize against this stream.");
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("{PROGRAM}: failed to save receipt: {e}");
+            eprintln!("{PROGRAM}: failed to save receipt: {}", err_text(&e));
             ExitCode::from(1)
         }
     }
@@ -2713,7 +2763,7 @@ fn handle_update_command(
                 );
             }
             Err(e) => {
-                eprintln!("{PROGRAM}: {e}");
+                eprintln!("{PROGRAM}: {}", err_text(&e));
                 return ExitCode::from(1);
             }
         }
@@ -2796,7 +2846,7 @@ fn handle_update_command(
             (update_available, clean_remote)
         }
         Err(e) => {
-            println!("\x1b[90m(online check note: {e})\x1b[0m\n");
+            println!("\x1b[90m(online check note: {})\x1b[0m\n", err_text(&e));
             (false, String::new())
         }
     };
@@ -2817,8 +2867,9 @@ fn handle_update_command(
             Some(pm) => pm,
             None => {
                 eprintln!(
-                    "{PROGRAM}: unknown update method '{m}'.\n\
-                     Supported methods: zypper, scoop, winget, homebrew, apt, dnf, pacman, cargo, standalone, etc."
+                    "{PROGRAM}: unknown update method '{}'.\n\
+                     Supported methods: zypper, scoop, winget, homebrew, apt, dnf, pacman, cargo, standalone, etc.",
+                    crate::sanitize::terminal_text_single_line(m)
                 );
                 return ExitCode::from(1);
             }
@@ -2841,7 +2892,7 @@ fn handle_update_command(
                         return ExitCode::SUCCESS;
                     }
                     Err(e) => {
-                        eprintln!("\x1b[1;31m✗ Git update failed:\x1b[0m {e}");
+                        eprintln!("\x1b[1;31m✗ Git update failed:\x1b[0m {}", err_text(&e));
                         return ExitCode::from(1);
                     }
                 }
@@ -2871,7 +2922,7 @@ fn handle_update_command(
                             return ExitCode::SUCCESS;
                         }
                         Err(e) => {
-                            eprintln!("\x1b[1;31m✗ Git update failed:\x1b[0m {e}");
+                            eprintln!("\x1b[1;31m✗ Git update failed:\x1b[0m {}", err_text(&e));
                             return ExitCode::from(1);
                         }
                     }
@@ -2883,7 +2934,8 @@ fn handle_update_command(
             Ok(forgum_platform::UpdateActionChoice::PackageManager(pm)) => pm,
             Err(e) => {
                 eprintln!(
-                    "\x1b[90m(selection error: {e}, defaulting to {})\x1b[0m",
+                    "\x1b[90m(selection error: {}, defaulting to {})\x1b[0m",
+                    err_text(&e),
                     source.name()
                 );
                 source
@@ -2938,7 +2990,7 @@ fn handle_update_command(
             }
         }
         Err(e) => {
-            println!("\x1b[90m(online check note: {e})\x1b[0m\n");
+            println!("\x1b[90m(online check note: {})\x1b[0m\n", err_text(&e));
         }
     }
 
@@ -3266,7 +3318,7 @@ fn handle_think_command(mut args: cli::Args, thought: Vec<String>) -> ExitCode {
     let data = match data_dir() {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("{PROGRAM}: cannot find data directory: {e}");
+            eprintln!("{PROGRAM}: cannot find data directory: {}", err_text(&e));
             return ExitCode::from(78);
         }
     };
@@ -3378,7 +3430,7 @@ fn handle_think_command(mut args: cli::Args, thought: Vec<String>) -> ExitCode {
     let mut scene = match build_scene_config(&args) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("{PROGRAM}: {e}");
+            eprintln!("{PROGRAM}: {}", err_text(&e));
             return ExitCode::from(65);
         }
     };
@@ -3503,7 +3555,7 @@ fn render_subcommand(args: cli::Args) -> ExitCode {
     let scene_input = match forgum_engine::protocol_io::read_scene(args.file.as_deref(), false) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("{PROGRAM}: {e}");
+            eprintln!("{PROGRAM}: {}", err_text(&e));
             return ExitCode::from(e.exit_code() as u8);
         }
     };
@@ -3513,7 +3565,7 @@ fn render_subcommand(args: cli::Args) -> ExitCode {
     let mut scene = match build_scene_config(&args) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("{PROGRAM}: {e}");
+            eprintln!("{PROGRAM}: {}", err_text(&e));
             return ExitCode::from(65);
         }
     };
@@ -3918,8 +3970,9 @@ fn render_subcommand_with_scene(
                 }
                 Err(e) => {
                     eprintln!(
-                        "{PROGRAM}: failed to spawn native split command '{}': {e}. Falling back to standard DECSTBM split.",
-                        plan.program
+                        "{PROGRAM}: failed to spawn native split command '{}': {}. Falling back to standard DECSTBM split.",
+                        crate::sanitize::terminal_text_single_line(&plan.program),
+                        err_text(&e)
                     );
                 }
             }
@@ -4080,7 +4133,7 @@ fn render_subcommand_with_scene(
     let data = match data_dir() {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("{PROGRAM}: cannot find data directory: {e}");
+            eprintln!("{PROGRAM}: cannot find data directory: {}", err_text(&e));
             return ExitCode::from(78);
         }
     };
@@ -4121,7 +4174,7 @@ fn render_subcommand_with_scene(
     let out = match OutputHandle::open() {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("{PROGRAM}: cannot open output: {e}");
+            eprintln!("{PROGRAM}: cannot open output: {}", err_text(&e));
             return ExitCode::from(e.exit_code() as u8);
         }
     };
@@ -4137,7 +4190,11 @@ fn render_subcommand_with_scene(
         match forgum_engine::image_ascii::image_to_cow(img_path, "image_mascot", Some(max_w)) {
             Ok(raw_cow) => cow::expand_cow(&raw_cow, &scene.eyes, &scene.tongue, thoughts_glyph),
             Err(e) => {
-                eprintln!("{PROGRAM}: warning: failed to load image '{img_path}': {e}. Falling back to default mascot.");
+                eprintln!(
+                    "{PROGRAM}: warning: failed to load image '{}': {}. Falling back to default mascot.",
+                    crate::sanitize::terminal_text_single_line(img_path),
+                    err_text(&e)
+                );
                 scene.cow = cow::resolve_cow_name(&scene.cow, &data);
                 cow::load_cow(
                     &scene.cow,
@@ -4232,7 +4289,7 @@ fn render_subcommand_with_scene(
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("{PROGRAM}: {e}");
+            eprintln!("{PROGRAM}: {}", err_text(&e));
             ExitCode::from(71)
         }
     }
@@ -4303,7 +4360,7 @@ fn run_daemon_child(args: cli::Args) -> ExitCode {
     let mut scene = match build_scene_config(&args) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("{PROGRAM}: {e}");
+            eprintln!("{PROGRAM}: {}", err_text(&e));
             return ExitCode::from(65);
         }
     };
@@ -4324,7 +4381,7 @@ fn run_daemon_child(args: cli::Args) -> ExitCode {
     ) {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("{PROGRAM}: control socket: {e}");
+            eprintln!("{PROGRAM}: control socket: {}", err_text(&e));
             return ExitCode::from(74);
         }
     };
@@ -4337,7 +4394,7 @@ fn run_daemon_child(args: cli::Args) -> ExitCode {
     let out = match OutputHandle::open() {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("{PROGRAM}: cannot open output: {e}");
+            eprintln!("{PROGRAM}: cannot open output: {}", err_text(&e));
             return ExitCode::from(e.exit_code() as u8);
         }
     };
@@ -4345,7 +4402,7 @@ fn run_daemon_child(args: cli::Args) -> ExitCode {
     let data = match data_dir() {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("{PROGRAM}: cannot find data directory: {e}");
+            eprintln!("{PROGRAM}: cannot find data directory: {}", err_text(&e));
             return ExitCode::from(78);
         }
     };
@@ -4401,11 +4458,13 @@ fn run_daemon_child(args: cli::Args) -> ExitCode {
     let biome = forgum_platform::biome::get_mascot_biome(&scene.cow);
     if let Some((remapped, reason)) = biome.remap_incompatible_effect(&scene.effect) {
         eprintln!(
-            "forgum: Mascot '{}' is {} (habitat: {}). Remapping incompatible locomotion '{}' -> '{remapped}' ({reason}) for physical consistency.",
-            scene.cow,
-            biome.habitat(),
-            biome.habitat(),
-            scene.effect
+            "forgum: Mascot '{}' is {} (habitat: {}). Remapping incompatible locomotion '{}' -> '{}' ({}) for physical consistency.",
+            crate::sanitize::terminal_text_single_line(&scene.cow),
+            crate::sanitize::terminal_text_single_line(biome.habitat()),
+            crate::sanitize::terminal_text_single_line(biome.habitat()),
+            crate::sanitize::terminal_text_single_line(&scene.effect),
+            crate::sanitize::terminal_text_single_line(remapped),
+            crate::sanitize::terminal_text_single_line(reason)
         );
         scene.effect = remapped.to_string();
     }
@@ -4460,8 +4519,44 @@ fn run_daemon_child(args: cli::Args) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{PROGRAM}: {e}");
+            eprintln!("{PROGRAM}: {}", err_text(&e));
             ExitCode::from(71)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{err_text, path_text};
+    use crate::sanitize::test_helpers::{
+        assert_no_singleline_injection, assert_no_terminal_injection, poisoned,
+    };
+
+    /// Every `{e}`/`{err}` sink in this file routes through `err_text`;
+    /// prove the helper neutralizes an OSC 52 clipboard payload carried
+    /// by an error's `Display` text (filesystem/git/child-process output).
+    #[test]
+    fn err_text_strips_terminal_injection_from_error_display() {
+        struct FakeError(String);
+        impl std::fmt::Display for FakeError {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "{}", self.0)
+            }
+        }
+        let e = FakeError(poisoned("config read failed"));
+        let out = err_text(&e);
+        assert_no_terminal_injection(&out);
+        assert!(out.contains("config read failed"));
+        assert!(!out.contains("]52;"));
+    }
+
+    #[test]
+    fn path_text_strips_terminal_injection_from_path_display() {
+        // Doctor/status/completions listings echo `display()` paths
+        // (cwd/home-derived, externally influenceable) single-line.
+        let p = std::path::PathBuf::from(poisoned("/tmp/forgum"));
+        let out = path_text(&p);
+        assert_no_singleline_injection(&out);
+        assert!(out.contains("/tmp/forgum"));
     }
 }

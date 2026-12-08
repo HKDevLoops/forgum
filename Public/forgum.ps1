@@ -90,8 +90,11 @@ function forgum {
 
     # Resolve color_mode: explicit param > saved config > default "rainbow".
     if (-not $ColorMode) {
+        # P-9: paths.rs honors XDG_CONFIG_HOME on Unix only; on Windows
+        # it is ignored (USERPROFILE -> HOME -> APPDATA below).
+        $isWindowsHost = ($env:OS -eq 'Windows_NT')
         $configPath = if ($env:FORGUM_CONFIG) { $env:FORGUM_CONFIG }
-                      elseif ($env:XDG_CONFIG_HOME) {
+                      elseif (-not $isWindowsHost -and $env:XDG_CONFIG_HOME) {
                           Join-Path (Join-Path $env:XDG_CONFIG_HOME 'forgum') 'config.json'
                       }
                       elseif ($env:USERPROFILE -or $env:HOME -or $env:APPDATA) {
@@ -100,12 +103,13 @@ function forgum {
                           $home = if ($env:USERPROFILE) { $env:USERPROFILE } elseif ($env:HOME) { $env:HOME } else { $env:APPDATA }
                           Join-Path (Join-Path (Join-Path $home '.config') 'forgum') 'config.json'
                       }
-                      elseif ($env:TEMP) {
+                      elseif (-not $isWindowsHost -and $env:TEMP) {
                           Join-Path (Join-Path (Join-Path $env:TEMP '.config') 'forgum') 'config.json'
                       }
                       else {
-                          # Mirror paths.rs ultimate fallback.
-                          'C:\.config\forgum\config.json'
+                          # Mirror paths.rs ultimate fallback per platform.
+                          if ($isWindowsHost) { 'C:\.config\forgum\config.json' }
+                          else { Join-Path (Join-Path (Join-Path '/tmp' '.config') 'forgum') 'config.json' }
                       }
         $ColorMode = 'rainbow'
         if (Test-Path -LiteralPath $configPath) {

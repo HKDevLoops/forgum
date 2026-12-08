@@ -445,7 +445,7 @@ forgum completions check
 | `--palette` | *(none)* | `String` | *(unset)* | Custom hex color gradient palette for lolcat dispersion | `--palette list` |
 | `--eyes` | *(none)* | `String` | `"oo"` | Facial expression eyes override | `--eyes list` |
 | `--tongue` | *(none)* | `String` | `" "` | Facial expression tongue override | `--tongue list` |
-| `--duration` | `-d` | `u64` | `0`| Playback duration in seconds (`0` = infinite in background) | `--duration 5` |
+| `--duration` | `-d` | `u32` | `0`| Playback duration in seconds (`0` = infinite in background) | `--duration 5` |
 | `--fps` | *(none)* | `u32` | `30` | Target animation frames per second (1–240) | `--fps 30` |
 | `--text` | *(none)* | `String` | Random Fortune | Explicit speech/thought text | `--text "Hello"` |
 | `--think` | *(none)* | `bool` | `true` (if empty)| Enforces thought bubble `( ... )` formatting | `--think` |
@@ -501,7 +501,7 @@ forgum completions check
 | `eyes` | `String` | `"oo"` | `--eyes` | Facial expression eye characters |
 | `tongue` | `String` | `" "` | `--tongue` | Facial expression tongue characters |
 | `fps` | `u32` | `30` | `--fps` | Frame rate (1–240 FPS) |
-| `duration` | `u64` | `0` | `--duration`, `-d` | Playback duration in seconds (`0` = infinite in background) |
+| `duration` | `u32` | `0` | `--duration`, `-d` | Playback duration in seconds (`0` = infinite in background) |
 | `thought_interval`| `u64` | `60` | `--thought-interval` | Rotation interval for random fortune cookies |
 | `split_scroll` | `bool` | `false` | `--split-scroll` | Restrict scrolling region via DECSTBM |
 | `background` | `bool` | `false` | `--background`, `-b` | Render in non-blocking background overlay |

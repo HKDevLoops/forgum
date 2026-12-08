@@ -76,12 +76,15 @@ if (Test-Path -LiteralPath $binPath) {
 
 # Fallback: Binary was already removed, perform manual script-based cleanup across all shells
 # 1. Clean shell profiles
+# P-8 residual: never Join-Path on a possibly-unset $HOME under 'Stop'.
 $profilePaths = @(
     $PROFILE.CurrentUserCurrentHost,
-    $PROFILE.CurrentUserAllHosts,
-    (Join-Path $HOME '.bashrc'),
-    (Join-Path $HOME '.zshrc')
+    $PROFILE.CurrentUserAllHosts
 )
+if ($HOME) {
+    $profilePaths += (Join-Path $HOME '.bashrc')
+    $profilePaths += (Join-Path $HOME '.zshrc')
+}
 # P-8: APPDATA may be unset — only join when present.
 if ($env:APPDATA) {
     $profilePaths += (Join-Path $env:APPDATA 'fish\config.fish')
@@ -115,10 +118,12 @@ foreach ($p in $profilePaths) {
 }
 
 # 2. Remove completions directory
-$compDir = Join-Path $HOME '.config\forgum\completions'
-if (Test-Path -LiteralPath $compDir) {
-    Remove-Item -LiteralPath $compDir -Recurse -Force -ErrorAction SilentlyContinue
-    Write-Host "✓ Removed completions directory $compDir" -ForegroundColor Green
+if ($HOME) {
+    $compDir = Join-Path $HOME '.config\forgum\completions'
+    if (Test-Path -LiteralPath $compDir) {
+        Remove-Item -LiteralPath $compDir -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Host "✓ Removed completions directory $compDir" -ForegroundColor Green
+    }
 }
 
 # 3. Remove from User PATH
@@ -156,23 +161,38 @@ if ($Method -eq 'Purge') {
     # so user configuration under ~/.config/forgum is preserved there.
     # P-8: every Join-Path below is guarded by a non-empty env check
     # (paths.rs semantics); $HOME is the always-present final fallback.
-    $purgeHome = if ($env:USERPROFILE) { $env:USERPROFILE } elseif ($HOME) { $HOME } elseif ($env:APPDATA) { $env:APPDATA } elseif ($env:TEMP) { $env:TEMP } else { $HOME }
+    # paths.rs Windows chain: USERPROFILE -> HOME -> APPDATA -> C:\.config
+    # (no TEMP fallback — purging $env:TEMP\.config\forgum would delete a
+    # directory the engine never resolves to, and miss the real fallback).
+    $purgeHome = if ($env:USERPROFILE) { $env:USERPROFILE } elseif ($HOME) { $HOME } elseif ($env:APPDATA) { $env:APPDATA } else { $null }
     $dirsToPurge = @()
     # Containment: recursively delete $installDir only when explicitly
     # configured (FORGUM_INSTALL_DIR) or resolved under a known home root.
     $installResolved = [System.IO.Path]::GetFullPath($installDir)
     $knownRoots = @($env:USERPROFILE, $HOME, $env:LOCALAPPDATA, $env:APPDATA) | Where-Object { $_ }
-    $installContained = [bool]$env:FORGUM_INSTALL_DIR
+    # P-8 residual: even an explicit FORGUM_INSTALL_DIR is contained
+    # only when it is not a filesystem/drive root (never purge `C:\`),
+    # and home-root containment compares with a trailing separator so
+    # a sibling like `…\haris-evil` cannot pass for `…\haris`.
+    $installRoot = [System.IO.Path]::GetPathRoot($installResolved)
+    $installTrimmed = $installResolved.TrimEnd('\')
+    $installEqualsHome = $false
+    foreach ($root0 in $knownRoots) {
+        if ([System.IO.Path]::GetFullPath($root0).TrimEnd('\') -eq $installTrimmed) { $installEqualsHome = $true; break }
+    }
+    $installContained = [bool]$env:FORGUM_INSTALL_DIR -and ($installTrimmed -ne $installRoot.TrimEnd('\')) -and (-not $installEqualsHome)
     if (-not $installContained) {
         foreach ($root0 in $knownRoots) {
-            if ($installResolved.StartsWith([System.IO.Path]::GetFullPath($root0), [System.StringComparison]::OrdinalIgnoreCase)) {
+            $rootFull = [System.IO.Path]::GetFullPath($root0).TrimEnd('\') + '\'
+            # Strictly below the home root (never the home root itself).
+            if (($installResolved + '\').StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase) -and (($installResolved + '\').Length -gt $rootFull.Length)) {
                 $installContained = $true
                 break
             }
         }
     }
     if ($installContained) { $dirsToPurge += $installDir }
-    if ($purgeHome) { $dirsToPurge += (Join-Path $purgeHome '.config\forgum') }
+    if ($purgeHome) { $dirsToPurge += (Join-Path $purgeHome '.config\forgum') } else { $dirsToPurge += 'C:\.config\forgum' }
     if ($env:APPDATA) { $dirsToPurge += (Join-Path $env:APPDATA 'Forgum') }
     if ($env:LOCALAPPDATA) {
         $localLegacy = Join-Path $env:LOCALAPPDATA 'Forgum'
@@ -181,6 +201,19 @@ if ($Method -eq 'Purge') {
     }
     foreach ($d in $dirsToPurge) {
         if (Test-Path -LiteralPath $d) {
+            # N-5/P-8 residual: never recurse into a symlink/junction
+            # (reparse point) or a filesystem root — mirror the Rust
+            # purge guard in uninstaller.rs.
+            $item = Get-Item -LiteralPath $d -Force
+            $full = [System.IO.Path]::GetFullPath($d)
+            if ($item.LinkType -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                Write-Warning "Refusing to purge reparse-point path $d"
+                continue
+            }
+            if ($full.TrimEnd('\') -eq [System.IO.Path]::GetPathRoot($full).TrimEnd('\')) {
+                Write-Warning "Refusing to purge filesystem-root path $d"
+                continue
+            }
             Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue
             Write-Host "✓ Permanently deleted $d" -ForegroundColor Green
         }

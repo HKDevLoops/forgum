@@ -131,7 +131,7 @@ graph TD
   - Provides fuzzy suggestion matching using Levenshtein distance (`💡 Did you mean '<candidate>'?`).
   - Enumerates all available subcommands or flags/values present under the specific failing scope.
 - **Unified Config File API & Validation Methods (`crates/engine/src/config.rs`)**:
-  - Implemented `get_config_value`, `set_config_value`, `validate_config`, and `supported_config_keys` covering all 40 `SceneConfig` fields.
+  - Implemented `get_config_value`, `set_config_value`, `validate_config`, and `supported_config_keys` covering the supported `SceneConfig` configuration keys (40 keys; `SceneConfig` itself has more fields).
   - Comprehensive validation with bounds checking (`fps <= 240`, `split_ratio 0.1..0.8`), fuzzy suggestions on unknown keys or invalid values, and full choice listings.
   - Refactored `forgum config get` and `forgum config set` in `runner.rs` to delegate directly to the unified API.
 - **Liquid Motion Fighting Kinematics & Multi-Mascot Battles (`crates/engine/src/battle.rs`, `crates/engine/src/rps.rs`)**:

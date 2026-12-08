@@ -896,6 +896,11 @@ fn species_fighter_art(
     legs_frame: u32,
     lance_broken: bool,
 ) -> Vec<String> {
+    // S-2 residual: `BattleCow` fields are `pub`, so a caller can poison
+    // `eyes` after construction — re-sanitize at this render sink too
+    // (the art is drawn cell-by-cell and emitted verbatim).
+    let eyes = crate::sanitize::terminal_text_single_line(eyes);
+    let eyes = eyes.as_str();
     match species {
         "Dragon" => {
             let lance = if is_left {
@@ -1391,6 +1396,20 @@ mod tests {
             &format!("Alice{OSC52_FIXTURE}"),
             &format!("Bob{OSC52_FIXTURE}"),
         );
+        let frame = battle.render_frame();
+        assert_no_terminal_injection(&frame);
+    }
+
+    #[test]
+    fn render_frame_neutralizes_poisoned_pub_fields() {
+        // S-2 residual: `BattleCow` fields are `pub` — direct field
+        // mutation after construction must not bypass the boundary
+        // (eyes are interpolated into fighter art and emitted verbatim).
+        use crate::sanitize::test_helpers::{assert_no_terminal_injection, OSC52_FIXTURE};
+        let mut battle = Battle::new("Alice", "Bob");
+        battle.cow1.name = format!("Alice{OSC52_FIXTURE}");
+        battle.cow1.eyes = format!("oo{OSC52_FIXTURE}");
+        battle.cow2.eyes = format!("xx{OSC52_FIXTURE}");
         let frame = battle.render_frame();
         assert_no_terminal_injection(&frame);
     }

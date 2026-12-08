@@ -30,7 +30,7 @@ of truth in PowerShell helpers, installers, docs, or comments.
 
 ## ADR-001: Single-root config home on Windows (2026-12-06)
 
-**Status:** Accepted (pending implementation). **Decided by:** human owner.
+**Status:** Implemented (ADR-001 unified root in `paths.rs`, PS helpers, and docs). **Decided by:** human owner.
 
 ### Context
 

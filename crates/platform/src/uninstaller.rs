@@ -87,6 +87,16 @@ fn purge_remove_dir_all(
         ));
         return false;
     }
+    // P-7 residual: a filesystem root (or any path with no final
+    // component, e.g. FORGUM_CONFIG=C:\x.json resolving its parent to
+    // C:\) must never be recursively deleted.
+    if dir.file_name().is_none() {
+        errors.push(format!(
+            "Refusing to purge filesystem-root path: {}",
+            dir.display()
+        ));
+        return false;
+    }
     if let Some(leaf) = expected_leaf {
         let actual = dir.file_name().and_then(|s| s.to_str()).unwrap_or_default();
         if !actual.eq_ignore_ascii_case(leaf) {
@@ -133,7 +143,7 @@ pub fn perform_uninstallation(mode: UninstallMode) -> UninstallReport {
     }
 
     // 2. Remove completions directory (~/.config/forgum/completions)
-    let completions_removed = clean_completions_dir(&mut logs);
+    let completions_removed = clean_completions_dir(&mut logs, &mut errors);
 
     // 3. Remove Forgum from User PATH
     let path_cleaned = remove_from_user_path(&mut logs, &mut errors);
@@ -211,21 +221,16 @@ pub fn perform_uninstallation(mode: UninstallMode) -> UninstallReport {
 }
 
 /// Delete the completions directory ~/.config/forgum/completions/
-fn clean_completions_dir(logs: &mut Vec<String>) -> bool {
-    let mut removed = false;
+fn clean_completions_dir(logs: &mut Vec<String>, errors: &mut Vec<String>) -> bool {
+    // Route through the purge guard (leaf must be `completions`, never
+    // a symlink/root) instead of an unchecked exists()+remove_dir_all.
     if let Some(comp_dir) = Shell::Bash
         .completions_script_path()
         .and_then(|p| p.parent().map(Path::to_path_buf))
     {
-        if comp_dir.exists() && std::fs::remove_dir_all(&comp_dir).is_ok() {
-            logs.push(format!(
-                "✓ Removed completions directory: {}",
-                comp_dir.display()
-            ));
-            removed = true;
-        }
+        return purge_remove_dir_all(&comp_dir, Some("completions"), logs, errors);
     }
-    removed
+    false
 }
 
 /// Strip Forgum install directory from the User PATH environment.
@@ -413,6 +418,11 @@ mod tests {
 
     #[test]
     fn purge_refuses_wrong_leaf_and_missing_paths() {
+        // Serialize with paths.rs env-mutating tests: tempfile resolves
+        // via process-wide TEMP, which WinEnvGuard rewrites in parallel.
+        let _env_lock = crate::paths::env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         // P-7: env-derived paths with an unexpected leaf (e.g. empty
         // APPDATA collapsing to cwd-relative `Forgum` mismatches are
         // prevented at construction; here the leaf guard itself) and
@@ -439,5 +449,31 @@ mod tests {
             &mut errors
         ));
         assert!(!right.exists());
+    }
+
+    #[test]
+    fn purge_refuses_filesystem_root() {
+        // Serialize with paths.rs env-mutating tests (see sibling test).
+        let _env_lock = crate::paths::env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // P-7 residual: an env override resolving to a filesystem root
+        // (no final component, e.g. FORGUM_CONFIG=C:\x.json -> parent
+        // C:\) must be refused before any remove_dir_all.
+        let tmp = tempfile::tempdir().unwrap();
+        let root: PathBuf = tmp
+            .path()
+            .ancestors()
+            .last()
+            .map(Path::to_path_buf)
+            .expect("temp path has a root ancestor");
+        assert!(root.file_name().is_none(), "test root must have no leaf");
+        let (mut logs, mut errors) = (Vec::new(), Vec::new());
+        assert!(!purge_remove_dir_all(&root, None, &mut logs, &mut errors));
+        assert!(
+            errors.iter().any(|e| e.contains("filesystem-root")),
+            "refusal must name the root guard: {errors:?}"
+        );
+        assert!(root.is_dir(), "root must survive");
     }
 }
