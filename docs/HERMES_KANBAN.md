@@ -66,6 +66,11 @@ per-task `--model/--provider` overrides. Seed tasks are created **blocked**;
 unblock with `hermes kanban unblock <id>` (or `kanban_unblock`) when ready to
 dispatch. Dispatch spawns the assigned profile; dependencies auto-promote.
 
+**Naming (project-centric, mandatory):** every card title is
+`FORGUM/<area>: <imperative title>` with area ∈ {anim, render, engine,
+paths, platform, shell, config, cli, tui, nature, security, docs, qa,
+release, workflow}. Applied board-wide 2026-12-08 (34 cards).
+
 Dependency chain:
 T1 render-mode wiring → T2 broken/dead params → T3 DEC2026 presenter (goal)
 → T6 release-gate dry run → T8 docs sync
@@ -126,3 +131,48 @@ qdrant, caveman. EGM MCP: not found in catalog/registries — skipped pending na
 This doc + `AGENTS.md` §5 + profile descriptions are the living record. Any
 change to profiles, routes, board rules, or gates updates this file in the same
 commit. It will evolve — that's expected; keep the delta small and reviewed.
+
+## The Loop (mandatory after every implementation)
+
+1. **Implement** — one slice, owning profile/model (capability-probed).
+2. **Manual workflow pass** — `docs/MANUAL_TEST_WORKFLOW.md` always runs after
+   implementation (unit tests alone never close a card).
+3. **Review agent** — card moves to the Review column; a fresh-context
+   Goldfish reviewer (EGM `egm-review-loop`) audits the change; the
+   orchestrator (Elephant) verifies each finding against source and fixes
+   or contests it with evidence. Rounds repeat until two consecutive clean
+   rounds (cap 5); settled findings are not re-opened.
+4. **Board truth**: workers in flight are always visible in IN PROGRESS;
+   Blocked is reserved for needs_input / dependency / capability / transient
+   with the kind recorded. Parent/child links on every card.
+5. **Status cron** — every 10 min (catch-up at session start) the reporter
+   posts board state (agent, model, attempts, code churn) to the session.
+
+### Question relay (human input loop)
+
+- Any task that needs the operator/user posts its exact question as a card
+  comment (prefix `QUESTION:`) and moves to Blocked(kind=needs_input).
+- The 10-min cron surfaces every needs_input card in the session as
+  `INPUT NEEDED` with the exact question. The operator answers **in chat
+  via the question form** (clarify), never by editing cards directly.
+- The orchestrator then relays: `hermes kanban comment <id> "OPERATOR
+  ANSWER: ..."` and moves the card (unblock/promote). External harness
+  sessions (opencode/kilocode) follow the same rule: their questions go to
+  the card first; the cron surfaces them here. No silent stalls.
+  (Operator-confirmed 2026-12-08: cards-as-mailbox only — no live watching
+  of external sessions.)
+
+### Skill routing (invoke when necessary — not all, every time; record invoked
+skills in the card description/body when used)
+
+| Stage | Skill(s) |
+|---|---|
+| Research spike before planning | `/research` (firecrawl-deep-research) |
+| Codebase/binary understanding | `/gsd-graphify` (map first), `/rea:reverse-engineer-anything` (binaries/protocols) |
+| Design spec for a feature | `/egm-draft`, `/gsd-ai-integration-phase` (AI features) |
+| Planning a phase | `/gsd-plan-phase`; routing `/gsd-next`; driver `/gsd-autonomous` |
+| Capture/analysis of running software | `/analyse`, `/cua-spaces` (isolated desktop), `/computer-use` (local GUI when user absent-screen is OK) |
+| Implementation slices | opencode free models by capability (AA-indexed; hy4-flash/mimo-v2.6-flash quick, tinsel/deepseek proven) or NIM crossterm workers |
+| Review | `/egm-review-loop` (Goldfish/Elephant loop) → fixes via `/gsd-audit-fix` |
+| Docs contracts | `/egm-bootstrap`, `/egm-drift-report` |
+| Deeply technical implementation/debugging | technical skills first: systematic-debugging, test-driven-development, requesting-code-review, hermes-security:* (audit/threat-model/verify-fix), rea:crash-triage + rea:reverse-engineer-anything (binaries/crashes), domain MCPs (kicad-mcp, solidworks-cad) only when the task is genuinely in that domain |

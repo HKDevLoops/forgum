@@ -1317,7 +1317,9 @@ pub fn dec2026_presenter_should_enable_current() -> bool {
 ///   (an already-raw caller therefore sees no mode change net-net).
 /// - At most `timeout` is spent waiting; expiry with no bytes is
 ///   [`Dec2026ProbeResult::Timeout`], garbage without a framed response
-///   is [`Dec2026ProbeResult::Unsupported`].
+///   is [`Dec2026ProbeResult::Unsupported`]. On Windows the read path
+///   never blocks: it polls `PeekNamedPipe` and only `ReadFile`s bytes
+///   already queued (see `read_available_within`).
 pub fn probe_dec2026_sync(timeout: std::time::Duration) -> Dec2026ProbeResult {
     use std::io::Write as _;
     use std::time::Instant;
@@ -1341,19 +1343,43 @@ pub fn probe_dec2026_sync(timeout: std::time::Duration) -> Dec2026ProbeResult {
         }
     }
     let deadline = Instant::now() + timeout;
+    run_dec2026_probe_loop(deadline, read_available_within)
+}
+
+/// Probe read loop, generic over the chunk reader so tests can inject an
+/// always-empty reader.
+///
+/// Reader contract: `Some(n > 0)` fills `buf[..n]`; `Some(0)` means "no
+/// data right now" (the loop sleeps briefly and polls again until the
+/// deadline); `None` means no more data will arrive before the deadline
+/// (deadline passed, peek/read error) and the loop stops immediately. The
+/// deadline is re-checked every iteration, so even a reader that keeps
+/// returning `Some(0)` terminates with [`Dec2026ProbeResult::Timeout`]
+/// instead of hanging startup — the Windows regression this guards.
+fn run_dec2026_probe_loop<F>(
+    deadline: std::time::Instant,
+    mut read_available: F,
+) -> Dec2026ProbeResult
+where
+    F: FnMut(std::time::Instant, &mut [u8]) -> Option<usize>,
+{
     let mut accumulated: Vec<u8> = Vec::with_capacity(64);
     loop {
         if let Some(result) = scan_decrqm_2026_response(&accumulated) {
             return result;
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() || !stdin_readable_within(remaining) {
+        if std::time::Instant::now() >= deadline {
             break;
         }
         let mut buf = [0u8; 64];
-        match std::io::Read::read(&mut std::io::stdin().lock(), &mut buf) {
-            Ok(0) => std::thread::sleep(std::time::Duration::from_millis(1)),
-            Ok(n) => {
+        match read_available(deadline, &mut buf) {
+            Some(0) => std::thread::sleep(std::time::Duration::from_millis(1)),
+            Some(n) => {
+                let n = n.min(buf.len());
+                if n == 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    continue;
+                }
                 accumulated.extend_from_slice(&buf[..n]);
                 // A genuine DECRQM reply is a handful of bytes; cap the
                 // accumulation so a chatty input stream cannot grow it.
@@ -1361,7 +1387,7 @@ pub fn probe_dec2026_sync(timeout: std::time::Duration) -> Dec2026ProbeResult {
                     accumulated.drain(..512);
                 }
             }
-            Err(_) => break,
+            None => break,
         }
     }
     if let Some(result) = scan_decrqm_2026_response(&accumulated) {
@@ -1483,20 +1509,91 @@ fn stdin_readable_within(timeout: std::time::Duration) -> bool {
     ret > 0 && (pfd.revents & libc::POLLIN) != 0
 }
 
+/// Unix probe read: `poll` first, then a read already bounded by the
+/// probe termios (`VMIN=0`/`VTIME=1`), so this can never block past the
+/// deadline by more than one VTIME tick. Unchanged behaviour.
+#[cfg(unix)]
+fn read_available_within(deadline: std::time::Instant, buf: &mut [u8]) -> Option<usize> {
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    if remaining.is_zero() || !stdin_readable_within(remaining) {
+        return None;
+    }
+    match std::io::Read::read(&mut std::io::stdin().lock(), buf) {
+        Ok(n) => Some(n),
+        Err(_) => None,
+    }
+}
+
+/// Windows probe read: NEVER a blocking read. `WaitForSingleObject` on the
+/// console handle reports signalled spuriously, so the previous
+/// poll-then-blocking-`Read` path hung forever on terminals that never
+/// answer DECRQM. Instead poll `PeekNamedPipe` until the deadline,
+/// sleeping ~2ms between polls; when bytes are available, `ReadFile`
+/// exactly that many (guaranteed already present, hence non-blocking).
+/// Any peek error (e.g. `ERROR_INVALID_PARAMETER` on a non-pipe console
+/// handle) stops the probe immediately.
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn stdin_readable_within(timeout: std::time::Duration) -> bool {
+fn read_available_within(deadline: std::time::Instant, buf: &mut [u8]) -> Option<usize> {
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    use windows_sys::Win32::Storage::FileSystem::ReadFile;
+    use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+
+    if buf.is_empty() {
+        return None;
+    }
     let handle = std::io::stdin().as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
-    let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
-    // WAIT_OBJECT_0 (signalled) is 0.
-    unsafe { WaitForSingleObject(handle, ms) == 0 }
+    loop {
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        let mut available: u32 = 0;
+        // SAFETY: `handle` is stdin's handle; null buffer/count args are
+        // unused when 0/null as passed, and `available` is a valid out-param.
+        let peek_ok = unsafe {
+            PeekNamedPipe(
+                handle,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut available,
+                std::ptr::null_mut(),
+            )
+        };
+        if peek_ok == 0 {
+            return None;
+        }
+        if available > 0 {
+            let to_read = available.min(buf.len() as u32);
+            let mut read: u32 = 0;
+            // SAFETY: `buf` holds `to_read` writable bytes, `read` is a
+            // valid out-param, and `to_read <= available` bytes are already
+            // queued in the pipe, so this ReadFile cannot block.
+            let ok = unsafe {
+                ReadFile(
+                    handle,
+                    buf.as_mut_ptr(),
+                    to_read,
+                    &mut read,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 || read == 0 {
+                return None;
+            }
+            return Some(read as usize);
+        }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2).min(remaining));
+    }
 }
 
 #[cfg(not(any(unix, windows)))]
-fn stdin_readable_within(_timeout: std::time::Duration) -> bool {
-    false
+fn read_available_within(_deadline: std::time::Instant, _buf: &mut [u8]) -> Option<usize> {
+    None
 }
 
 /// Return the row reserved for the prompt. The engine never writes to rows
@@ -2068,6 +2165,58 @@ mod tests {
     fn dec2026_probe_timeout_budget_is_short() {
         assert_eq!(DEC2026_PROBE_TIMEOUT, std::time::Duration::from_millis(100));
         assert_eq!(DECRQM_2026_QUERY, b"\x1b[?2026$p");
+    }
+
+    #[test]
+    fn dec2026_probe_loop_always_empty_reader_times_out_bounded() {
+        // Regression (Windows startup hang): an injected reader that
+        // never yields bytes — the terminal-never-answers-DECRQM shape —
+        // must return Timeout at the deadline within bounded wall time,
+        // never hang in a blocking read.
+        let timeout = std::time::Duration::from_millis(60);
+        let start = std::time::Instant::now();
+        let deadline = start + timeout;
+        let result = run_dec2026_probe_loop(deadline, |_deadline, _buf| Some(0));
+        let elapsed = start.elapsed();
+        assert_eq!(result, Dec2026ProbeResult::Timeout);
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "always-empty reader must time out bounded, took {elapsed:?}"
+        );
+        assert!(
+            elapsed >= timeout,
+            "probe loop must wait until the deadline, took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn dec2026_probe_loop_injected_supported_and_garbage_readers() {
+        // A framed supported reply from the injected reader is detected.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        let start = std::time::Instant::now();
+        let result = run_dec2026_probe_loop(deadline, |_deadline, buf| {
+            let reply = b"\x1b[?2026;1$y";
+            buf[..reply.len()].copy_from_slice(reply);
+            Some(reply.len())
+        });
+        assert_eq!(result, Dec2026ProbeResult::Supported);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "supported reply must return promptly"
+        );
+
+        // Garbage bytes followed by no more data is Unsupported, not Timeout.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        let mut delivered = false;
+        let result = run_dec2026_probe_loop(deadline, move |_deadline, buf| {
+            if delivered {
+                return None;
+            }
+            delivered = true;
+            buf[..5].copy_from_slice(b"hello");
+            Some(5)
+        });
+        assert_eq!(result, Dec2026ProbeResult::Unsupported);
     }
 
     #[test]

@@ -532,7 +532,7 @@ Mountain horizons are generated per column $x$ using continuous multi-harmonic s
 $$H(x) = H_{\text{base}} \cdot \left[ 1 + \sum_{k=1}^{K} A_k \cdot \left| \sin\left( \frac{2\pi k}{\lambda} x + \phi_k \right) \right|^\gamma \right]$$
 
 Peak count $N_{\text{peaks}}$ scales mathematically with viewport width $W$ and the Golden Ratio ($\Phi \approx 1.6180339887$):
-$$N_{\text{peaks}} = \mathrm{clamp}\left(\left\lfloor \frac{W}{\lambda \cdot (\Phi / 2)} \right\rceil, 1, 12\right)$$
+$$N_{\text{peaks}} = \mathrm{clamp}\left(\left\lfloor \frac{W}{\lambda \cdot (\Phi / 2)} \right\rceil, 1, W\right)$$
 * **Alpine Crests (`alpine`, `peaks`)**: Power-pinched exponent $\gamma = 1.85$ sculpts sharp needles separated by broad glacial cirques.
 * **Mesas & Tablelands (`plateau`)**: Hyperbolic tangent cliff saturation $H(x) \propto \tanh(3 \sin(\omega x))$.
 * **Volcanic Cones (`volcano`)**: Continuous Lorentzian cone $\frac{A}{1 + (x/\sigma)^2}$ with an inverted central caldera.

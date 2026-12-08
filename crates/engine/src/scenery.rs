@@ -898,13 +898,37 @@ pub fn calculate_mountain_height_aspect(
 
     let raw_h = match style {
         MountainStyle::Peaks | MountainStyle::Iceberg | MountainStyle::Gothic => {
-            // Glacial horn erosion: power-pinched acute peaks with broad cirque valleys
-            let theta1 = omega * x_world;
-            let theta2 = omega * 2.0 * x_world + 1.2;
-            let theta3 = omega * 3.618 * x_world + 2.4;
+            // Glacial horn erosion: power-pinched acute peaks with broad cirque valleys.
+            // Domain-warped coordinates: the unwarped |sin(omega*x)| silhouette repeats
+            // every wavelength while walking. The warp amplitude scales with the
+            // wavelength (w_f / n_peaks == 2*pi/omega) so all widths behave alike, and
+            // its slope (0.18 * 2*pi * 0.11 ~= 0.124 < 1) keeps wx monotonic, so the
+            // warp can shift peaks but never fold or jump.
+            let wavelength = (w_f / n_peaks).max(1.0);
+            let warp_amp = 0.18 * wavelength;
+            let wx = x_world + warp_amp * (omega * 0.11 * x_world + 1.7).sin();
+            let theta1 = omega * wx;
+            let theta2 = omega * 2.0 * wx + 1.2;
+            let theta3 = omega * 3.618 * wx + 2.4;
             let h1 = theta1.sin().abs().powf(1.85) * scaled_max_var;
             let h2 = (theta2.sin() * 0.35 + theta3.cos() * 0.20) * scaled_max_var;
-            scaled_base_h + h1 + h2
+            // Ridged multifractal detail: 3 octaves, lacunarity 2.7, persistence 0.5.
+            // Each octave is a ridge (1 - |sin|) in [0, 1]; the weighted sum is
+            // normalized by its weight sum (1.75) and centered on 0.5 so the detail
+            // (±0.125 * scaled_max_var) adds ruggedness without shifting its
+            // mean height or breaking the existing clamp bounds.
+            let mut detail = 0.0_f32;
+            let mut detail_weight_sum = 0.0_f32;
+            let mut freq = omega;
+            let mut weight = 1.0_f32;
+            for phase in [0.9_f32, 2.3, 4.1] {
+                detail += weight * (1.0 - (freq * wx + phase).sin().abs());
+                detail_weight_sum += weight;
+                freq *= 2.7;
+                weight *= 0.5;
+            }
+            let detail = detail / detail_weight_sum;
+            scaled_base_h + h1 + h2 + (detail - 0.5) * 0.25 * scaled_max_var
         }
         MountainStyle::Plateau => {
             // Mesa plateau: hyperbolic tangent cliff saturation produces sheer flat-topped mesas
@@ -4650,6 +4674,87 @@ mod tests {
         let env_gap = calculate_mountain_range_envelope(100.0, MountainStyle::Peaks);
         assert!(env_crest > 0.0);
         assert_eq!(env_gap, 0.0);
+    }
+
+    #[test]
+    fn test_peaks_branch_deterministic() {
+        // The domain-warped ridged branch is a pure function of its inputs:
+        // the same x (and time) always yields exactly the same height.
+        for style in [
+            MountainStyle::Peaks,
+            MountainStyle::Iceberg,
+            MountainStyle::Gothic,
+        ] {
+            for x in [0.0_f32, 7.5, 23.25, 61.0, 137.75] {
+                for time in [0.0_f32, 2.5] {
+                    let a = calculate_mountain_height(x, 80, 15, style, time);
+                    let b = calculate_mountain_height(x, 80, 15, style, time);
+                    assert_eq!(
+                        a, b,
+                        "{style:?} height at x={x} time={time} must be deterministic"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_peaks_branch_non_periodic() {
+        // The warped branch must not repeat at the nominal wavelength
+        // period = w_f / n_peaks (= 2*pi/omega): sampled heights one period
+        // apart differ for at least some x. Samples stay inside the crest of
+        // the first macro-range (x and x+period both within tau in
+        // [0.15, 0.62) of the 120-column envelope) so the comparison probes
+        // the branch silhouette itself, not envelope gaps.
+        for style in [
+            MountainStyle::Peaks,
+            MountainStyle::Iceberg,
+            MountainStyle::Gothic,
+        ] {
+            let width = 80_usize;
+            let n_peaks = calculate_mountain_peaks(width, style).max(1) as f32;
+            let period = (width.max(20) as f32) / n_peaks;
+            let mut differing = 0_usize;
+            let mut x = 20.0_f32;
+            while x < 55.0 {
+                let a = calculate_mountain_height(x, width, 15, style, 0.0);
+                let b = calculate_mountain_height(x + period, width, 15, style, 0.0);
+                if (a - b).abs() > 0.05 {
+                    differing += 1;
+                }
+                x += 3.0;
+            }
+            assert!(
+                differing >= 3,
+                "{style:?} heights one period ({period}) apart must differ for at \
+                 least some sampled x, only {differing} differed"
+            );
+        }
+    }
+
+    #[test]
+    fn test_peaks_branch_adjacent_slope_bound() {
+        // No jumps: adjacent columns differ by a bounded amount everywhere,
+        // including across macro-range envelope boundaries. The bound sits
+        // well above the branch's steepest true flank slope at these
+        // parameters (~1.5) yet below the ~scaled_base_h discontinuity a
+        // broken warp/detail term would introduce.
+        for style in [
+            MountainStyle::Peaks,
+            MountainStyle::Iceberg,
+            MountainStyle::Gothic,
+        ] {
+            let mut prev = calculate_mountain_height(0.0, 80, 15, style, 0.0);
+            for xi in 1..=240_i32 {
+                let curr = calculate_mountain_height(xi as f32, 80, 15, style, 0.0);
+                let diff = (curr - prev).abs();
+                assert!(
+                    diff <= 2.5,
+                    "{style:?} adjacent slope {diff} at x={xi} exceeds 2.5 (jump?)"
+                );
+                prev = curr;
+            }
+        }
     }
 
     #[test]
