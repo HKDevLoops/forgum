@@ -1285,14 +1285,16 @@ fn run_inner() -> ExitCode {
         }
 
         // ── fetch ──────────────────────────────────────────────────
-        Some(cli::Commands::Fetch {
-            live, cow, palette, ..
-        }) => {
+        // Use the *merged* root+subcommand cow (`args.cow`, root wins) so
+        // `forgum --cow= fetch` reaches the empty-name warning path just
+        // like every other subcommand, instead of silently falling back
+        // to the default mascot.
+        Some(cli::Commands::Fetch { live, palette, .. }) => {
+            let cow_ref = args.cow.as_deref();
             if live {
-                forgum_engine::fetch::run_live_fetch(cow.as_deref(), palette.as_deref())
+                forgum_engine::fetch::run_live_fetch(cow_ref, palette.as_deref())
             } else {
-                let out =
-                    forgum_engine::fetch::render_instant_fetch(cow.as_deref(), palette.as_deref());
+                let out = forgum_engine::fetch::render_instant_fetch(cow_ref, palette.as_deref());
                 println!("{out}");
                 ExitCode::SUCCESS
             }

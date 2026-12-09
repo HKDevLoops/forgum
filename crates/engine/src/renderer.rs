@@ -651,11 +651,27 @@ impl Renderer for SyncAnsiRenderer {
         }
         self.buf.clear();
         self.buf.extend_from_slice(self.begin_sync().as_bytes());
+        // If the inner renderer fails after BEGIN was buffered, the terminal
+        // would be left inside synchronized-update mode forever; emit a
+        // best-effort END so downstream output isn't swallowed.
         self.inner
-            .render_damage(&mut self.buf, cells, cols, damage)?;
+            .render_damage(&mut self.buf, cells, cols, damage)
+            .map_err(|e| {
+                let _ = out.write_all(self.end_sync().as_bytes());
+                let _ = out.flush();
+                e
+            })?;
         self.buf.extend_from_slice(self.end_sync().as_bytes());
-        out.write_all(&self.buf)?;
-        out.flush()
+        // A partial write can leave the terminal with BEGIN but no END;
+        // closing the pair keeps the terminal usable either way.
+        match out.write_all(&self.buf) {
+            Ok(()) => out.flush(),
+            Err(e) => {
+                let _ = out.write_all(self.end_sync().as_bytes());
+                let _ = out.flush();
+                Err(e)
+            }
+        }
     }
 
     fn begin_sync(&self) -> &'static str {
@@ -1528,6 +1544,105 @@ mod tests {
             presented.as_bytes(),
             plain.as_slice(),
             "presenter payload must be byte-identical to plain ANSI"
+        );
+    }
+
+    /// Writer whose `write_all` and/or `flush` can be told to fail, to
+    /// exercise the presenter's error paths (sync-block must never leak).
+    struct FailingWriter {
+        buf: Vec<u8>,
+        writes: Vec<Vec<u8>>,
+        fail_write_on: Option<usize>, // 0-based write_all call index to fail
+        fail_flush: bool,
+        flush_calls: usize,
+    }
+
+    impl FailingWriter {
+        fn new(fail_write_on: Option<usize>, fail_flush: bool) -> Self {
+            Self {
+                buf: Vec::new(),
+                writes: Vec::new(),
+                fail_write_on,
+                fail_flush,
+                flush_calls: 0,
+            }
+        }
+    }
+
+    impl std::io::Write for FailingWriter {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.buf.extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn write_all(&mut self, data: &[u8]) -> std::io::Result<()> {
+            let idx = self.writes.len();
+            self.writes.push(data.to_vec());
+            if self.fail_write_on == Some(idx) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "injected write failure",
+                ));
+            }
+            self.buf.extend_from_slice(data);
+            Ok(())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.flush_calls += 1;
+            if self.fail_flush {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "injected flush failure",
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn presenter_flush_failure_still_closes_sync_block() {
+        // 3cf06da: flush() failing after a successful write_all must not
+        // leave the terminal in synchronized-output mode — a best-effort
+        // trailing DEC2026_END must be emitted and Err returned.
+        let mut fb = FrameBuffer::new(10, 5);
+        let _ = fb.set(1, 1, FbCell::new('Q', Color::WHITE));
+        let mut presenter = Dec2026Presenter::new();
+        let mut out = FailingWriter::new(None, true);
+        let res = presenter.render_damage(&mut out, &fb.back, fb.cols(), &[(1, 1)]);
+        assert!(res.is_err(), "flush failure must surface as Err");
+        // Frame went out (write_all succeeded) and a trailing bare
+        // DEC2026_END was appended afterwards as the best-effort close.
+        assert_eq!(
+            out.writes.len(),
+            2,
+            "frame write + best-effort END: {:?}",
+            out.writes.len()
+        );
+        assert_eq!(
+            out.writes[1], b"\x1b[?2026l",
+            "second write must be the bare DEC2026_END"
+        );
+        assert!(
+            out.flush_calls >= 2,
+            "flush retried after failure: {}",
+            out.flush_calls
+        );
+    }
+
+    #[test]
+    fn presenter_write_failure_still_attempts_sync_close() {
+        // write_all fails on the frame itself: the presenter must still
+        // attempt a best-effort DEC2026_END so a possibly-delivered BEGIN
+        // never strands the terminal in sync mode.
+        let mut fb = FrameBuffer::new(10, 5);
+        let _ = fb.set(1, 1, FbCell::new('Q', Color::WHITE));
+        let mut presenter = Dec2026Presenter::new();
+        let mut out = FailingWriter::new(Some(0), false);
+        let res = presenter.render_damage(&mut out, &fb.back, fb.cols(), &[(1, 1)]);
+        assert!(res.is_err(), "write failure must surface as Err");
+        assert_eq!(out.writes.len(), 2, "frame attempt + best-effort END");
+        assert_eq!(
+            out.writes[1], b"\x1b[?2026l",
+            "second write must be the bare DEC2026_END"
         );
     }
 

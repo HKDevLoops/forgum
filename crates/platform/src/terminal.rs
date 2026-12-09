@@ -864,8 +864,15 @@ impl TerminalCapabilities {
         let (width, height) = terminal_size();
         let color = detect_color_level();
         let is_tty = is_stdout_tty();
-        let sync = detect_sync_support();
+        // Graphics detection first: when a sixel/kitty backend is in
+        // play the presenter is vetoed and the DECRQM probe would be
+        // wasted (and would consume stdin), so skip it entirely.
         let graphics = detect_graphics_cap();
+        let sync = if graphics == GraphicsCaps::None {
+            detect_sync_support()
+        } else {
+            false
+        };
         let emulator = detect_terminal_emulator();
         let has_term = is_tty || has_controlling_terminal();
         let split_mode = if !has_term {
@@ -1097,10 +1104,12 @@ pub fn detect_sync_support() -> bool {
     if !is_stdout_tty() && !has_controlling_terminal() {
         return false;
     }
-    if probe_dec2026_sync_cached() != Dec2026ProbeResult::Supported {
+    // Multiplexer veto first: it costs nothing and avoids emitting the
+    // DECRQM query at all inside tmux/Zellij without passthrough.
+    if MuxSyncEvidence::from_env().blocks_sync() {
         return false;
     }
-    !MuxSyncEvidence::from_env().blocks_sync()
+    probe_dec2026_sync_cached() == Dec2026ProbeResult::Supported
 }
 
 /// Best-effort detection of a graphics protocol the terminal understands.
@@ -1185,43 +1194,48 @@ pub const DECRQM_2026_QUERY: &[u8] = b"\x1b[?2026$p";
 /// terminals that echo the request form). Returns `None` until a complete
 /// framed sequence has been seen — trailing garbage is ignored, but an
 /// unframed digit alone never counts as a response.
+/// Scan `bytes` for a framed DECRQM response to Mode 2026:
+/// `ESC [ ? 2026 ; <digit> $ y` (the `$p` terminator is also accepted for
+/// terminals that echo the request form).
+///
+/// Scanning is sequential and returns the LAST complete frame in the
+/// buffer; a malformed candidate does not stop the scan — a later valid
+/// frame still wins (MEDIUM from review round 2). An incomplete trailing
+/// frame (prefix present but fewer than the required trailing bytes)
+/// ends the scan and is treated as "not yet arrived".
+///
+/// Delivery semantics: `run_dec2026_probe_loop*` returns as soon as ANY
+/// complete frame is observed in the accumulated buffer — whichever
+/// frame completes first ends the probe. A later divergent reply in a
+/// subsequent chunk is therefore not observed; that is inherent to
+/// answering-then-stopping and is documented here honestly.
 fn scan_decrqm_2026_response(bytes: &[u8]) -> Option<Dec2026ProbeResult> {
     const PREFIX: &[u8] = b"\x1b[?2026;";
-    if bytes.len() < PREFIX.len() + 3 {
-        return None;
-    }
-    // The LAST complete framed sequence wins: a frame answered late must
-    // not be displaced by a stale prefix typed before it, and a frame that
-    // was split by an accumulation drain remains parseable once its tail
-    // arrives.
-    // Pv 1/2 = supported, anything else (0 = not implemented) is
-    // conservatively unsupported.
     let mut decision = None;
-    let mut start = 0;
-    while start + PREFIX.len() + 3 <= bytes.len() {
-        match bytes[start..]
-            .windows(PREFIX.len())
-            .position(|w| w == PREFIX)
-        {
-            Some(off) => {
-                let frame_start = start + off;
-                if frame_start + PREFIX.len() + 3 <= bytes.len() {
-                    let digit = bytes[frame_start + PREFIX.len()];
-                    let dollar = bytes[frame_start + PREFIX.len() + 1];
-                    let final_byte = bytes[frame_start + PREFIX.len() + 2];
-                    if dollar == b'$' && (final_byte == b'y' || final_byte == b'p') {
-                        decision = Some(match digit {
-                            b'1' | b'2' => Dec2026ProbeResult::Supported,
-                            _ => Dec2026ProbeResult::Unsupported,
-                        });
-                        start = frame_start + PREFIX.len() + 3;
-                        continue;
-                    }
-                }
-                // Incomplete trailing frame: stop and wait for more bytes.
-                break;
-            }
+    let mut idx = 0;
+    while idx + PREFIX.len() + 3 <= bytes.len() {
+        let offset = match bytes[idx..].windows(PREFIX.len()).position(|w| w == PREFIX) {
+            Some(o) => o,
             None => break,
+        };
+        let fs = idx + offset;
+        if fs + PREFIX.len() + 3 > bytes.len() {
+            // Incomplete trailing frame: stop and wait for more bytes.
+            break;
+        }
+        let digit = bytes[fs + PREFIX.len()];
+        let dollar = bytes[fs + PREFIX.len() + 1];
+        let final_byte = bytes[fs + PREFIX.len() + 2];
+        if dollar == b'$' && (final_byte == b'y' || final_byte == b'p') {
+            decision = Some(match digit {
+                b'1' | b'2' => Dec2026ProbeResult::Supported,
+                _ => Dec2026ProbeResult::Unsupported,
+            });
+            // Keep scanning for a later frame; the last one wins.
+            idx = fs + PREFIX.len() + 3;
+        } else {
+            // Malformed candidate: skip this ESC and keep looking.
+            idx = fs + 1;
         }
     }
     decision
@@ -1337,7 +1351,10 @@ pub fn dec2026_presenter_should_enable_current() -> bool {
 /// - The terminal is put into a raw-ish input mode for the probe window
 ///   only, restoring the *exact* saved termios/console mode on drop
 ///   (an already-raw caller therefore sees no mode change net-net).
-/// - At most `timeout` is spent waiting; expiry with no bytes is
+/// - Waiting is bounded by `timeout`; worst-case teardown adds up to
+///   `DEC2026_READER_JOIN_BOUND` (250 ms) on top of it in the pathological
+///   wedged-reader case, so the absolute startup worst case is ~350 ms.
+///   Expiry with no bytes is
 ///   [`Dec2026ProbeResult::Timeout`], garbage without a framed response
 ///   is [`Dec2026ProbeResult::Unsupported`]. On Windows the read runs on
 ///   a dedicated reader thread feeding an mpsc channel (see
@@ -1392,14 +1409,25 @@ pub fn probe_dec2026_sync(timeout: std::time::Duration) -> Dec2026ProbeResult {
 /// framed DECRQM reply: drop everything before the last ESC byte (a
 /// reply always starts with ESC), or everything when no ESC is present.
 fn trim_accumulated_keep_last_frame(accumulated: &mut Vec<u8>) {
-    if accumulated.len() <= 1024 {
+    const MAX: usize = 1024;
+    if accumulated.len() <= MAX {
         return;
     }
+    // Safe to call only when the scanner found no complete frame.
+    // Keep from the last ESC (in-flight partial frame); if there is no
+    // ESC or the buffer is still over MAX, hard-cap to the last MAX.
     match accumulated.iter().rposition(|&b| b == 0x1b) {
-        Some(i) => {
-            accumulated.drain(..i);
+        Some(0) | None => {
+            let excess = accumulated.len() - MAX;
+            accumulated.drain(..excess);
         }
-        None => accumulated.clear(),
+        Some(keep) => {
+            accumulated.drain(..keep);
+            if accumulated.len() > MAX {
+                let excess = accumulated.len() - MAX;
+                accumulated.drain(..excess);
+            }
+        }
     }
 }
 
@@ -1428,6 +1456,9 @@ where
         if let Some(result) = scan_decrqm_2026_response(&accumulated) {
             return result;
         }
+        // Scan found no complete frame: any bytes before the last ESC are
+        // guaranteed garbage, so trimming them cannot destroy a frame.
+        trim_accumulated_keep_last_frame(&mut accumulated);
         if std::time::Instant::now() >= deadline {
             break;
         }
@@ -1441,12 +1472,10 @@ where
                     continue;
                 }
                 accumulated.extend_from_slice(&buf[..n]);
-                // A genuine DECRQM reply is a handful of bytes; cap the
-                // accumulation so a chatty input stream cannot grow it.
-                // Never drain into the middle of a framed reply: keep
-                // everything from the last ESC so a split frame stays
-                // parseable once its tail arrives.
-                trim_accumulated_keep_last_frame(&mut accumulated);
+                // The buffer is trimmed at the top of the next loop
+                // iteration, after the scan that follows this append —
+                // never between append and scan, so a frame completed by
+                // this chunk is still visible to the scanner.
             }
             None => break,
         }
@@ -1538,6 +1567,8 @@ where
         if let Some(result) = scan_decrqm_2026_response(&accumulated) {
             break result;
         }
+        // No complete frame in buffer: dropping pre-ESC garbage is safe.
+        trim_accumulated_keep_last_frame(&mut accumulated);
         let now = std::time::Instant::now();
         if now >= deadline {
             break decision_for_threaded_probe(&accumulated);
@@ -1545,9 +1576,8 @@ where
         match rx.recv_timeout(deadline - now) {
             Ok(chunk) => {
                 accumulated.extend_from_slice(&chunk);
-                // Same accumulation cap as the polling loop: a genuine
-                // DECRQM reply is a handful of bytes. Keep the frame tail.
-                trim_accumulated_keep_last_frame(&mut accumulated);
+                // Trim happens at the top of the next loop iteration,
+                // after the scan — never between append and scan.
             }
             // Timeout: deadline reached with the reader still blocked.
             // Disconnected: reader ended (error / no more data) early.
@@ -1665,9 +1695,12 @@ fn console_input_pending() -> bool {
     ok != 0 && events > 0
 }
 
+/// Unix equivalent of the Windows pending-input guard: `poll(stdin, 0)`
+/// returns immediately with POLLIN set when input is already queued —
+/// the probe must not race the user's type-ahead.
 #[cfg(not(windows))]
 fn console_input_pending() -> bool {
-    false
+    stdin_readable_within(std::time::Duration::ZERO)
 }
 
 #[cfg(windows)]
@@ -1771,7 +1804,15 @@ where
             return None;
         }
         match wait() {
-            WaitOutcome::Signaled => return read(buf),
+            WaitOutcome::Signaled => {
+                // The wait returned with input ready, but the probing
+                // thread may have set `stop` in the meantime — never
+                // consume a byte after stop was requested.
+                if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    return None;
+                }
+                return read(buf);
+            }
             WaitOutcome::Pending => {}
             WaitOutcome::Failed => return None,
         }
@@ -1808,10 +1849,7 @@ fn read_available_within(deadline: std::time::Instant, buf: &mut [u8]) -> Option
 /// path, so no reader is left behind to consume future keystrokes.
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn read_chunk_windows_wait(
-    buf: &mut [u8],
-    stop: &std::sync::atomic::AtomicBool,
-) -> Option<usize> {
+fn read_chunk_windows_wait(buf: &mut [u8], stop: &std::sync::atomic::AtomicBool) -> Option<usize> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows_sys::Win32::Storage::FileSystem::ReadFile;
@@ -2424,6 +2462,59 @@ mod tests {
     }
 
     #[test]
+    fn dec2026_presenter_should_enable_current_respects_mux_veto() {
+        // Presenter selection veto order at the live entry point: mux
+        // evidence that blocks sync must short-circuit to `false` without a
+        // probe being able to flip the decision (a supported probe answer
+        // is overridden by the veto). Uses the process env, so serialized
+        // with the other env-mutating tests via ENV_LOCK.
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let saved_tmux = std::env::var_os("TMUX");
+        let saved_tp = std::env::var_os("TMUX_PASSTHROUGH");
+        let saved_ftp = std::env::var_os("FORGUM_TMUX_PASSTHROUGH");
+        let saved_zellij = std::env::var_os("ZELLIJ");
+        let saved_zellij_session = std::env::var_os("ZELLIJ_SESSION_NAME");
+        let saved_zellij_pane = std::env::var_os("ZELLIJ_PANE_ID");
+        let saved_zp = std::env::var_os("ZELLIJ_PASSTHROUGH");
+        let saved_fzp = std::env::var_os("FORGUM_ZELLIJ_PASSTHROUGH");
+
+        // tmux without passthrough evidence -> veto, probe unreachable.
+        std::env::set_var("TMUX", "/tmp/tmux-1000/default,1,0");
+        std::env::remove_var("TMUX_PASSTHROUGH");
+        std::env::remove_var("FORGUM_TMUX_PASSTHROUGH");
+        std::env::remove_var("ZELLIJ");
+        std::env::remove_var("ZELLIJ_SESSION_NAME");
+        std::env::remove_var("ZELLIJ_PANE_ID");
+        assert!(
+            !dec2026_presenter_should_enable_current(),
+            "mux veto must win regardless of probe outcome"
+        );
+
+        // zellij without passthrough evidence -> veto as well.
+        std::env::remove_var("TMUX");
+        std::env::set_var("ZELLIJ_SESSION_NAME", "t");
+        std::env::remove_var("ZELLIJ_PASSTHROUGH");
+        std::env::remove_var("FORGUM_ZELLIJ_PASSTHROUGH");
+        assert!(
+            !dec2026_presenter_should_enable_current(),
+            "zellij veto must win regardless of probe outcome"
+        );
+
+        let restore = |key: &str, val: Option<std::ffi::OsString>| match val {
+            Some(v) => std::env::set_var(key, v),
+            None => std::env::remove_var(key),
+        };
+        restore("TMUX", saved_tmux);
+        restore("TMUX_PASSTHROUGH", saved_tp);
+        restore("FORGUM_TMUX_PASSTHROUGH", saved_ftp);
+        restore("ZELLIJ", saved_zellij);
+        restore("ZELLIJ_SESSION_NAME", saved_zellij_session);
+        restore("ZELLIJ_PANE_ID", saved_zellij_pane);
+        restore("ZELLIJ_PASSTHROUGH", saved_zp);
+        restore("FORGUM_ZELLIJ_PASSTHROUGH", saved_fzp);
+    }
+
+    #[test]
     fn dec2026_probe_timeout_budget_is_short() {
         assert_eq!(DEC2026_PROBE_TIMEOUT, std::time::Duration::from_millis(100));
         assert_eq!(DECRQM_2026_QUERY, b"\x1b[?2026$p");
@@ -2623,14 +2714,95 @@ mod tests {
     fn scan_prefers_last_complete_frame_and_ignores_stale_prefix() {
         // Stale complete frame followed by the real one: the real one wins.
         let bytes = b"[?2026;1$y noise [?2026;0$y";
-        assert_eq!(scan_decrqm_2026_response(bytes), Some(Dec2026ProbeResult::Unsupported));
+        assert_eq!(
+            scan_decrqm_2026_response(bytes),
+            Some(Dec2026ProbeResult::Unsupported)
+        );
         let bytes2 = b"[?2026;0$y trailing [?2026;2$y";
-        assert_eq!(scan_decrqm_2026_response(bytes2), Some(Dec2026ProbeResult::Supported));
+        assert_eq!(
+            scan_decrqm_2026_response(bytes2),
+            Some(Dec2026ProbeResult::Supported)
+        );
         // Incomplete trailing frame: earlier complete frame still wins.
         let bytes3 = b"[?2026;2$y then-garbage [?2026;";
-        assert_eq!(scan_decrqm_2026_response(bytes3), Some(Dec2026ProbeResult::Supported));
+        assert_eq!(
+            scan_decrqm_2026_response(bytes3),
+            Some(Dec2026ProbeResult::Supported)
+        );
         // Garbage with no frame at all.
         assert_eq!(scan_decrqm_2026_response(b"hello world"), None);
+    }
+
+    #[test]
+    fn wait_then_read_never_reads_when_stop_set_during_signaled_wait() {
+        use std::sync::atomic::AtomicBool;
+        let stop = AtomicBool::new(false);
+        let mut read_called = false;
+        let mut wait_calls = 0usize;
+        let r = wait_then_read(
+            &stop,
+            &mut || {
+                wait_calls += 1;
+                if wait_calls == 1 {
+                    // Simulate the probing thread setting stop while the
+                    // console wait was completing — the reader must NOT
+                    // touch the console after this.
+                    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                    WaitOutcome::Signaled
+                } else {
+                    WaitOutcome::Pending
+                }
+            },
+            &mut |_| {
+                read_called = true;
+                Some(1)
+            },
+            &mut [0u8; 8],
+        );
+        assert_eq!(r, None);
+        assert!(!read_called, "read must not run once stop is set mid-wait");
+    }
+
+    #[test]
+    fn trim_keeps_last_escape_and_enforces_hard_cap() {
+        // Garbage + partial frame tail: everything before the last ESC
+        // (the in-flight partial frame) is garbage and must be dropped.
+        let mut buf = vec![b'x'; 2000];
+        buf.extend_from_slice(&[0x1b, b'[', b'?', b'2', b'0']);
+        super::trim_accumulated_keep_last_frame(&mut buf);
+        assert_eq!(buf, vec![0x1b, b'[', b'?', b'2', b'0']);
+
+        // No ESC at all over MAX: oldest bytes dropped, hard cap enforced.
+        let mut big = vec![b'a'; 5000];
+        super::trim_accumulated_keep_last_frame(&mut big);
+        assert_eq!(big.len(), 1024);
+
+        // ESC at index 0: the hard cap still wins — keep the newest 1024
+        // bytes (the leading ESC is lost, which is fine: a partial frame
+        // longer than 1024 bytes is unrecoverable anyway).
+        let mut esc_first = vec![b''];
+        esc_first.extend_from_slice(&[b'b'; 5000]);
+        super::trim_accumulated_keep_last_frame(&mut esc_first);
+        assert_eq!(esc_first.len(), 1024);
+        assert_eq!(esc_first[0], b'b');
+    }
+
+    #[test]
+    fn scan_skips_malformed_frame_and_finds_later_valid_one() {
+        // Malformed terminator at the first candidate; the second frame is valid.
+        assert_eq!(
+            scan_decrqm_2026_response(b"[?2026;1$x[?2026;2$y"),
+            Some(Dec2026ProbeResult::Supported)
+        );
+        // Malformed candidate followed by a non-frame tail: Unsupported.
+        assert_eq!(scan_decrqm_2026_response(b"[?2026;1$x hello"), None);
+        // Split across chunks: incomplete tail returns None (keep waiting).
+        assert_eq!(scan_decrqm_2026_response(b"[?2026;1"), None);
+        // Last complete frame wins within one buffer.
+        assert_eq!(
+            scan_decrqm_2026_response(b"[?2026;0$y [?2026;1$y"),
+            Some(Dec2026ProbeResult::Supported)
+        );
     }
 
     #[test]
