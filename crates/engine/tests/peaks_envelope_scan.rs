@@ -9,6 +9,69 @@
 
 use forgum_engine::scenery::{calculate_mountain_height_aspect, MountainStyle};
 
+fn envelope_scan(style: MountainStyle) -> Vec<f32> {
+    let width = 120usize;
+    let mountain_base_y = 20usize;
+    let step = 0.5f32;
+    let x_max = 2000.0f32;
+    let mut v = Vec::with_capacity((x_max / step) as usize + 1);
+    let mut x = 0.0f32;
+    while x <= x_max {
+        v.push(calculate_mountain_height_aspect(
+            x,
+            width,
+            mountain_base_y,
+            style,
+            0.0,
+            None,
+        ));
+        x += step;
+    }
+    v
+}
+
+fn assert_envelope_sane(style_name: &str, h: &[f32], mountain_base_y: f32) {
+    let max_allowed = (mountain_base_y * 0.38_f32).max(2.5);
+    for (i, &v) in h.iter().enumerate() {
+        assert!(v.is_finite(), "{style_name}: non-finite height at x={}", i as f32 * 0.5);
+        assert!(
+            (0.0..=max_allowed).contains(&v),
+            "{style_name}: height out of bounds at x={}: {}",
+            i as f32 * 0.5,
+            v
+        );
+    }
+    let mut max_slope = 0.0f32;
+    for w in h.windows(2) {
+        let s = (w[1] - w[0]).abs() / 0.5;
+        if s > max_slope {
+            max_slope = s;
+        }
+    }
+    assert!(
+        max_slope < 20.0,
+        "{style_name}: slope bound exceeded: {max_slope} rows per x-unit"
+    );
+}
+
+#[test]
+fn iceberg_envelope_scan_0_to_2000() {
+    let h = envelope_scan(MountainStyle::Iceberg);
+    assert_envelope_sane("iceberg", &h, 20.0);
+}
+
+#[test]
+fn gothic_envelope_scan_0_to_2000() {
+    let h = envelope_scan(MountainStyle::Gothic);
+    assert_envelope_sane("gothic", &h, 20.0);
+}
+
+#[test]
+fn volcano_envelope_scan_0_to_2000() {
+    let h = envelope_scan(MountainStyle::Volcano);
+    assert_envelope_sane("volcano", &h, 20.0);
+}
+
 #[test]
 fn peaks_envelope_scan_0_to_2000() {
     let width = 120usize;

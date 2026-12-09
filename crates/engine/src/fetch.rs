@@ -205,21 +205,7 @@ impl FetchInfo {
         let (resolved_type, info_opt) = resolve_acceleration(AccelerationMode::Auto);
         // Hardware-probe device names are external text (driver/OS
         // strings): neutralize once, at construction (fetch accel sink).
-        let raw_accel_name = info_opt.map(|i| i.name);
-        let accel_name = |fallback: &str| {
-            let sanitized = crate::sanitize::terminal_text_single_line(
-                &raw_accel_name
-                    .clone()
-                    .unwrap_or_else(|| fallback.to_string()),
-            );
-            // A device name that sanitizes to nothing (e.g. pure escape
-            // payload) must not render as an empty field — fall back.
-            if sanitized.trim().is_empty() {
-                fallback.to_string()
-            } else {
-                sanitized
-            }
-        };
+        let accel_name = |fallback: &str| sanitize_accel_name(info_opt.as_ref().map(|i| i.name.as_str()), fallback);
         let accel = match resolved_type {
             GpuDeviceType::Dedicated => {
                 format!("Vulkan 1.3 Compute (Dedicated: {})", accel_name("GPU"))
@@ -270,6 +256,17 @@ pub fn generate_sparkline(history: &[f32], max_len: usize) -> String {
         out.push(BARS[idx]);
     }
     out
+}
+
+/// Sanitize an OS/driver-provided accelerator name for terminal display.
+/// Shared by the accel-name closures so the behavior is unit-testable.
+fn sanitize_accel_name(name: Option<&str>, fallback: &str) -> String {
+    let sanitized = crate::sanitize::terminal_text_single_line(name.unwrap_or(fallback));
+    if sanitized.trim().is_empty() {
+        fallback.to_string()
+    } else {
+        sanitized
+    }
 }
 
 /// Render instant fastfetch-style ASCII mascot beside colored system diagnostic cards.
@@ -518,5 +515,42 @@ mod tests {
         assert!(output.contains("CPU"));
         assert!(output.contains("Memory"));
         assert!(output.contains("Terminal"));
+    }
+}
+
+#[cfg(test)]
+mod sanitize_accel_tests {
+    use super::sanitize_accel_name;
+
+    #[test]
+    fn accel_name_neutralizes_osc_injection() {
+        // OSC 52 clipboard write + CSI sequences must not survive.
+        let out = sanitize_accel_name(Some("GPU\x1b]52;c;aGF2Zg==\x07\x1b[31m evil"), "GPU");
+        assert!(!out.contains('\x1b'), "escape bytes leaked: {out:?}");
+        assert!(!out.contains('\u{7}'), "BEL leaked: {out:?}");
+        assert!(out.contains("GPU"));
+    }
+
+    #[test]
+    fn accel_name_pure_escape_payload_falls_back() {
+        let out = sanitize_accel_name(Some("\x1b]9;owned\x07"), "NPU");
+        assert_eq!(out, "NPU");
+    }
+
+    #[test]
+    fn accel_name_empty_falls_back() {
+        assert_eq!(sanitize_accel_name(Some("   "), "GPU"), "GPU");
+        assert_eq!(sanitize_accel_name(None, "APU"), "APU");
+    }
+
+    #[test]
+    fn accel_name_plain_string_passes_through() {
+        assert_eq!(sanitize_accel_name(Some("NVIDIA GeForce RTX 3050"), "GPU"), "NVIDIA GeForce RTX 3050");
+    }
+
+    #[test]
+    fn accel_name_newline_collapsed_single_line() {
+        let out = sanitize_accel_name(Some("RTX\n3050\r\nfake-log-line\n: injected"), "GPU");
+        assert!(!out.contains('\n') && !out.contains('\r'));
     }
 }

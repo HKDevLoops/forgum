@@ -778,7 +778,7 @@ mod tests {
         // Doge: Shiba golden tan and ginger
         let doge_p = get_natural_palette("doge");
         assert!(doge_p.contains(&(206, 137, 81)));
-        assert!(doge_p.contains(&(195, 82, 20)));
+        assert!(doge_p.contains(&(236, 119, 65))); // luminance-raised ginger (was 195,82,20)
 
         // Hippie: colorful abstract
         let hippie_p = get_natural_palette("hippie");
@@ -787,7 +787,7 @@ mod tests {
         // Mule: Pantone Raw Umber & Chipmunk brown
         let mule_p = get_natural_palette("mule");
         assert!(mule_p.contains(&(88, 68, 54))); // Raw Umber
-        assert!(mule_p.contains(&(115, 74, 46))); // Chipmunk
+        assert!(mule_p.contains(&(182, 137, 107))); // Chipmunk (luminance-raised; was 115,74,46)
 
         // Pig: Pantone Sea Pink
         let pig_p = get_natural_palette("pig");

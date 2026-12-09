@@ -73,7 +73,7 @@
     "particles": "Pulse",
     "speed": 1.0,
     "palette": [
-      "#7b858b",
+      "#838e94",
       "#00a3e0",
       "#f4f5f5",
       "#fa7268",
@@ -94,7 +94,7 @@
     "particles": null,
     "speed": 1.0,
     "palette": [
-      "#99785d",
+      "#ac8b6f",
       "#584436",
       "#c6c8ca",
       "#fa7268",
@@ -119,7 +119,7 @@
     "speed": 1.0,
     "palette": [
       "#584436",
-      "#734a2e",
+      "#b6896b",
       "#f4f5f5",
       "#c6c8ca",
       "#f4f5f5"
@@ -167,9 +167,9 @@
     "speed": 0.8,
     "palette": [
       "#fa7268",
-      "#dd4124",
+      "#ff6a4c",
       "#f5e050",
-      "#dd4124",
+      "#ff6a4c",
       "#f2b705"
     ],
     "habitat": "terrestrial",
@@ -308,7 +308,7 @@
     "speed": 1.0,
     "palette": [
       "#00a3e0",
-      "#0f4c81",
+      "#518ac3",
       "#f4f5f5",
       "#f4f5f5",
       "#f4f5f5"
@@ -329,7 +329,7 @@
     "speed": 1.0,
     "palette": [
       "#00a3e0",
-      "#0f4c81",
+      "#518ac3",
       "#f4f5f5",
       "#f4f5f5",
       "#f4f5f5"
@@ -350,7 +350,7 @@
     "speed": 1.0,
     "palette": [
       "#00a3e0",
-      "#0f4c81",
+      "#518ac3",
       "#f4f5f5",
       "#f4f5f5",
       "#f4f5f5"
@@ -391,10 +391,10 @@
     "particles": "Bubbles",
     "speed": 1.0,
     "palette": [
-      "#a22338",
-      "#632d42",
+      "#ef6b76",
+      "#bc7d93",
       "#d9b3c8",
-      "#dd4124",
+      "#ff6a4c",
       "#f4f5f5"
     ],
     "habitat": "aquatic",
@@ -412,7 +412,7 @@
     "particles": "Bubbles",
     "speed": 1.0,
     "palette": [
-      "#99785d",
+      "#ac8b6f",
       "#9bbad4",
       "#f2f0eb",
       "#eca3b5",
@@ -496,10 +496,10 @@
     "particles": null,
     "speed": 1.0,
     "palette": [
-      "#99785d",
-      "#dd4124",
+      "#ac8b6f",
+      "#ff6a4c",
       "#bfa27e",
-      "#dd4124",
+      "#ff6a4c",
       "#f4f5f5"
     ],
     "habitat": "terrestrial",
@@ -521,7 +521,7 @@
     "speed": 0.8,
     "palette": [
       "#c6c8ca",
-      "#99785d",
+      "#ac8b6f",
       "#f4f5f5",
       "#f2b705",
       "#f5e050"
@@ -541,7 +541,7 @@
     "particles": null,
     "speed": 1.2,
     "palette": [
-      "#99785d",
+      "#ac8b6f",
       "#f2b705",
       "#f4f5f5",
       "#f2b705",
@@ -583,10 +583,10 @@
     "particles": null,
     "speed": 1.2,
     "palette": [
-      "#dd4124",
+      "#ff6a4c",
       "#fa7268",
       "#f5e050",
-      "#dd4124",
+      "#ff6a4c",
       "#f4f5f5"
     ],
     "habitat": "aerial",
@@ -653,7 +653,7 @@
     "speed": 1.0,
     "palette": [
       "#d68f23",
-      "#734a2e",
+      "#b6896b",
       "#f4f5f5",
       "#fa7268",
       "#f4f5f5"
@@ -676,8 +676,8 @@
     "particles": null,
     "speed": 1.0,
     "palette": [
-      "#c35214",
-      "#734a2e",
+      "#ec7741",
+      "#b6896b",
       "#f4f5f5",
       "#eca3b5",
       "#212224"
@@ -700,8 +700,8 @@
     "particles": null,
     "speed": 1.0,
     "palette": [
-      "#5a5d5a",
-      "#223347",
+      "#8b8e8a",
+      "#798da4",
       "#c9d3d8",
       "#fa7268",
       "#56c6a9"
@@ -724,8 +724,8 @@
     "particles": null,
     "speed": 1.0,
     "palette": [
-      "#c35214",
-      "#734a2e",
+      "#ec7741",
+      "#b6896b",
       "#f4f5f5",
       "#fa7268",
       "#f4f5f5"
@@ -749,7 +749,7 @@
     "speed": 1.0,
     "palette": [
       "#ce8951",
-      "#c35214",
+      "#ec7741",
       "#f4f5f5",
       "#fa7268",
       "#f4f5f5"
@@ -772,8 +772,8 @@
     "particles": null,
     "speed": 1.0,
     "palette": [
-      "#dd4124",
-      "#99785d",
+      "#ff6a4c",
+      "#ac8b6f",
       "#f4f5f5",
       "#fa7268",
       "#f5e050"
@@ -820,7 +820,7 @@
     "particles": null,
     "speed": 1.0,
     "palette": [
-      "#99785d",
+      "#ac8b6f",
       "#8e8d8a",
       "#f4f5f5",
       "#fa7268",
@@ -844,7 +844,7 @@
     "particles": null,
     "speed": 1.0,
     "palette": [
-      "#99785d",
+      "#ac8b6f",
       "#584436",
       "#f4f5f0",
       "#fa7268",
@@ -869,7 +869,7 @@
     "speed": 0.4,
     "palette": [
       "#a2adb5",
-      "#4e647d",
+      "#758da7",
       "#f4f5f5",
       "#fa7268",
       "#f4f5f5"
@@ -889,7 +889,7 @@
     "speed": 0.4,
     "palette": [
       "#a2adb5",
-      "#4e647d",
+      "#758da7",
       "#f4f5f5",
       "#fa7268",
       "#f4f5f5"
@@ -908,10 +908,10 @@
     "particles": "Fire",
     "speed": 0.8,
     "palette": [
-      "#dd4124",
+      "#ff6a4c",
       "#fa7268",
       "#f2b705",
-      "#dd4124",
+      "#ff6a4c",
       "#f2b705"
     ],
     "habitat": "aerial",
@@ -929,10 +929,10 @@
     "particles": "Fire",
     "speed": 0.8,
     "palette": [
-      "#dd4124",
+      "#ff6a4c",
       "#fa7268",
       "#f2b705",
-      "#dd4124",
+      "#ff6a4c",
       "#f2b705"
     ],
     "habitat": "aerial",
@@ -950,10 +950,10 @@
     "particles": "Fire",
     "speed": 0.8,
     "palette": [
-      "#c35214",
+      "#ec7741",
       "#00a3e0",
       "#f5e050",
-      "#dd4124",
+      "#ff6a4c",
       "#56c6a9"
     ],
     "habitat": "aerial",
@@ -994,7 +994,7 @@
     "speed": 1.0,
     "palette": [
       "#f4f5f5",
-      "#dd4124",
+      "#ff6a4c",
       "#9bbad4",
       "#fa7268",
       "#f4f5f5"
@@ -1016,7 +1016,7 @@
     "speed": 1.0,
     "palette": [
       "#a2adb5",
-      "#4e647d",
+      "#758da7",
       "#c9d3d8",
       "#9bbad4",
       "#f4f5f5"
@@ -1037,7 +1037,7 @@
     "particles": "Stars",
     "speed": 1.0,
     "palette": [
-      "#4f7942",
+      "#6f9b62",
       "#1b4d3e",
       "#56c6a9",
       "#b9cfdf",
@@ -1058,9 +1058,9 @@
     "particles": "Fire",
     "speed": 1.2,
     "palette": [
-      "#dd4124",
-      "#a22338",
-      "#dd4124",
+      "#ff6a4c",
+      "#ef6b76",
+      "#ff6a4c",
       "#f2b705",
       "#f2b705"
     ],
@@ -1105,7 +1105,7 @@
       "#f4f5f5",
       "#ac8b6f",
       "#f2b705",
-      "#dd4124"
+      "#ff6a4c"
     ],
     "habitat": "terrestrial",
     "allowed_effects": [
@@ -1126,9 +1126,9 @@
     "speed": 1.0,
     "palette": [
       "#f2f0eb",
-      "#5a5d5a",
-      "#7b858b",
-      "#dd4124",
+      "#8b8e8a",
+      "#838e94",
+      "#ff6a4c",
       "#f2b705"
     ],
     "habitat": "ethereal",
@@ -1148,8 +1148,8 @@
     "speed": 1.0,
     "palette": [
       "#f4f5f5",
-      "#3b3c36",
-      "#7b858b",
+      "#8d8e88",
+      "#838e94",
       "#c9d3d8",
       "#00a3e0"
     ],
@@ -1170,7 +1170,7 @@
     "speed": 1.0,
     "palette": [
       "#9bbad4",
-      "#0f4c81",
+      "#518ac3",
       "#f2f0eb",
       "#56c6a9",
       "#f4f5f5"
@@ -1192,8 +1192,8 @@
     "speed": 0.8,
     "palette": [
       "#f4f5f5",
-      "#223347",
-      "#dd4124",
+      "#798da4",
+      "#ff6a4c",
       "#fa7268",
       "#f4f5f5"
     ],
@@ -1216,8 +1216,8 @@
     "speed": 0.8,
     "palette": [
       "#f4f5f5",
-      "#223347",
-      "#dd4124",
+      "#798da4",
+      "#ff6a4c",
       "#fa7268",
       "#f4f5f5"
     ],
@@ -1237,8 +1237,8 @@
     "speed": 0.8,
     "palette": [
       "#f4f5f5",
-      "#223347",
-      "#dd4124",
+      "#798da4",
+      "#ff6a4c",
       "#fa7268",
       "#f4f5f5"
     ],
@@ -1281,7 +1281,7 @@
     "particles": null,
     "speed": 1.0,
     "palette": [
-      "#dd4124",
+      "#ff6a4c",
       "#00a3e0",
       "#f4f5f5",
       "#fa7268",
@@ -1331,7 +1331,7 @@
     "palette": [
       "#f5e050",
       "#eca3b5",
-      "#dd4124",
+      "#ff6a4c",
       "#9bbad4",
       "#f4f5f5"
     ],
@@ -1375,7 +1375,7 @@
     "speed": 1.2,
     "palette": [
       "#f2b705",
-      "#223347",
+      "#798da4",
       "#f4f5f5",
       "#efebd9",
       "#f4f5f5"
@@ -1419,8 +1419,8 @@
     "particles": null,
     "speed": 1.0,
     "palette": [
-      "#4f7942",
-      "#dd4124",
+      "#6f9b62",
+      "#ff6a4c",
       "#efebd9",
       "#efebd9",
       "#f5e050"
@@ -1443,10 +1443,10 @@
     "particles": null,
     "speed": 1.0,
     "palette": [
-      "#4f7942",
+      "#6f9b62",
       "#485335",
       "#efebd9",
-      "#4f7942",
+      "#6f9b62",
       "#f4f5f5"
     ],
     "habitat": "terrestrial",
@@ -1467,10 +1467,10 @@
     "particles": "Bubbles",
     "speed": 1.0,
     "palette": [
-      "#4f7942",
+      "#6f9b62",
       "#485335",
       "#efebd9",
-      "#4f7942",
+      "#6f9b62",
       "#f4f5f5"
     ],
     "habitat": "aquatic",
@@ -1488,7 +1488,7 @@
     "particles": null,
     "speed": 0.8,
     "palette": [
-      "#99785d",
+      "#ac8b6f",
       "#584436",
       "#f4f5f5",
       "#8e8d8a",
@@ -1595,7 +1595,7 @@
     "speed": 1.0,
     "palette": [
       "#a2adb5",
-      "#4e647d",
+      "#758da7",
       "#f4f5f5",
       "#c9d3d8",
       "#f4f5f5"
@@ -1684,7 +1684,7 @@
       "#a2adb5",
       "#00a3e0",
       "#ddd9d1",
-      "#dd4124",
+      "#ff6a4c",
       "#f4f5f5"
     ],
     "habitat": "ethereal",
@@ -1703,7 +1703,7 @@
     "particles": null,
     "speed": 1.0,
     "palette": [
-      "#5a5d5a",
+      "#8b8e8a",
       "#f4f5f5",
       "#f2b705",
       "#f2b705",
@@ -1750,7 +1750,7 @@
     "speed": 1.0,
     "palette": [
       "#8e8d8a",
-      "#99785d",
+      "#ac8b6f",
       "#f4f5f5",
       "#fa7268",
       "#f4f5f5"
@@ -1774,9 +1774,9 @@
     "speed": 1.0,
     "palette": [
       "#a2adb5",
-      "#4e647d",
+      "#758da7",
       "#c9d3d8",
-      "#dd4124",
+      "#ff6a4c",
       "#f4f5f5"
     ],
     "habitat": "terrestrial",
@@ -1797,7 +1797,7 @@
     "particles": null,
     "speed": 0.8,
     "palette": [
-      "#99785d",
+      "#ac8b6f",
       "#584436",
       "#c6c8ca",
       "#fa7268",
@@ -1822,7 +1822,7 @@
     "speed": 1.0,
     "palette": [
       "#d68f23",
-      "#dd4124",
+      "#ff6a4c",
       "#f4f5f5",
       "#fa7268",
       "#f4f5f5"
@@ -1846,7 +1846,7 @@
     "speed": 1.0,
     "palette": [
       "#56c6a9",
-      "#4f7942",
+      "#6f9b62",
       "#a7c957",
       "#f5e050",
       "#f5e050"
@@ -1868,7 +1868,7 @@
     "particles": null,
     "speed": 1.0,
     "palette": [
-      "#99785d",
+      "#ac8b6f",
       "#584436",
       "#f4f5f5",
       "#fa7268",
@@ -1892,10 +1892,10 @@
     "particles": "Pulse",
     "speed": 1.0,
     "palette": [
-      "#7b858b",
-      "#5a5d5a",
+      "#838e94",
+      "#8b8e8a",
       "#f2b705",
-      "#dd4124",
+      "#ff6a4c",
       "#f4f5f5"
     ],
     "habitat": "inanimate",
@@ -1913,7 +1913,7 @@
     "particles": null,
     "speed": 0.8,
     "palette": [
-      "#99785d",
+      "#ac8b6f",
       "#584436",
       "#f4f5f0",
       "#fa7268",
@@ -1939,7 +1939,7 @@
     "palette": [
       "#f2b705",
       "#f3c13a",
-      "#dd4124",
+      "#ff6a4c",
       "#f4f5f0",
       "#f4f5f5"
     ],
@@ -1959,7 +1959,7 @@
     "speed": 0.8,
     "palette": [
       "#a2adb5",
-      "#4f7942",
+      "#6f9b62",
       "#f4f5f0",
       "#eca3b5",
       "#f4f5f5"
@@ -1980,7 +1980,7 @@
     "speed": 1.0,
     "palette": [
       "#a2adb5",
-      "#4e647d",
+      "#758da7",
       "#f4f5f0",
       "#eca3b5",
       "#f4f5f5"
@@ -2004,7 +2004,7 @@
     "speed": 1.0,
     "palette": [
       "#a2adb5",
-      "#4e647d",
+      "#758da7",
       "#f4f5f0",
       "#eca3b5",
       "#f4f5f5"
@@ -2050,7 +2050,7 @@
     "speed": 1.0,
     "palette": [
       "#f5e050",
-      "#99785d",
+      "#ac8b6f",
       "#efebd9",
       "#a7c957",
       "#f4f5f5"
@@ -2073,7 +2073,7 @@
     "particles": null,
     "speed": 1.0,
     "palette": [
-      "#99785d",
+      "#ac8b6f",
       "#584436",
       "#c6c8ca",
       "#8e8d8a",
@@ -2094,7 +2094,7 @@
     "particles": null,
     "speed": 1.0,
     "palette": [
-      "#dd4124",
+      "#ff6a4c",
       "#00a3e0",
       "#f5e050",
       "#a7c957",
@@ -2142,10 +2142,10 @@
     "particles": "Pulse",
     "speed": 1.0,
     "palette": [
-      "#5a5d5a",
+      "#8b8e8a",
       "#00a3e0",
       "#f4f5f5",
-      "#4e647d",
+      "#758da7",
       "#f4f5f5"
     ],
     "habitat": "ethereal",
@@ -2164,10 +2164,10 @@
     "particles": null,
     "speed": 1.0,
     "palette": [
-      "#dd4124",
-      "#dd4124",
+      "#ff6a4c",
+      "#ff6a4c",
       "#f2f0eb",
-      "#a22338",
+      "#ef6b76",
       "#f4f5f5"
     ],
     "habitat": "terrestrial",
@@ -2188,7 +2188,7 @@
     "particles": null,
     "speed": 1.0,
     "palette": [
-      "#dd4124",
+      "#ff6a4c",
       "#00a3e0",
       "#f5e050",
       "#a7c957",
@@ -2213,7 +2213,7 @@
     "speed": 0.8,
     "palette": [
       "#bfa27e",
-      "#734a2e",
+      "#b6896b",
       "#f4f5f0",
       "#fa7268",
       "#f5e050"
@@ -2236,7 +2236,7 @@
     "particles": null,
     "speed": 0.8,
     "palette": [
-      "#4f7942",
+      "#6f9b62",
       "#1b4d3e",
       "#c9d3d8",
       "#00a3e0",
@@ -2260,7 +2260,7 @@
     "particles": null,
     "speed": 0.8,
     "palette": [
-      "#4f7942",
+      "#6f9b62",
       "#1b4d3e",
       "#c9d3d8",
       "#00a3e0",
@@ -2333,7 +2333,7 @@
     "speed": 1.0,
     "palette": [
       "#f4f5f5",
-      "#7b858b",
+      "#838e94",
       "#f4f5f5",
       "#9bbad4",
       "#f4f5f5"
@@ -2453,7 +2453,7 @@
       "#eca3b5",
       "#fa7268",
       "#f2f0eb",
-      "#dd4124",
+      "#ff6a4c",
       "#f4f5f5"
     ],
     "habitat": "terrestrial",
@@ -2522,8 +2522,8 @@
     "particles": null,
     "speed": 1.0,
     "palette": [
-      "#3b3c36",
-      "#223347",
+      "#8d8e88",
+      "#798da4",
       "#c9d3d8",
       "#fa7268",
       "#56c6a9"
@@ -2546,8 +2546,8 @@
     "particles": null,
     "speed": 1.0,
     "palette": [
-      "#7b858b",
-      "#4e647d",
+      "#838e94",
+      "#758da7",
       "#f4f5f0",
       "#9bbad4",
       "#f4f5f5"
@@ -2590,7 +2590,7 @@
     "particles": null,
     "speed": 1.0,
     "palette": [
-      "#0f4c81",
+      "#518ac3",
       "#f2b705",
       "#f4f5f5",
       "#fa7268",
@@ -2662,8 +2662,8 @@
     "particles": null,
     "speed": 1.2,
     "palette": [
-      "#4f7942",
-      "#734a2e",
+      "#6f9b62",
+      "#b6896b",
       "#c9d3d8",
       "#f2b705",
       "#f4f5f5"
@@ -2686,7 +2686,7 @@
     "speed": 1.0,
     "palette": [
       "#f3c13a",
-      "#734a2e",
+      "#b6896b",
       "#f4f5f0",
       "#f5e050",
       "#f4f5f5"
@@ -2707,7 +2707,7 @@
     "speed": 1.0,
     "palette": [
       "#00a3e0",
-      "#4e647d",
+      "#758da7",
       "#f4f5f5",
       "#56c6a9",
       "#f4f5f5"
@@ -2727,7 +2727,7 @@
     "particles": null,
     "speed": 0.8,
     "palette": [
-      "#99785d",
+      "#ac8b6f",
       "#584436",
       "#f4f5f0",
       "#fa7268",
@@ -2774,10 +2774,10 @@
     "particles": "Pulse",
     "speed": 1.0,
     "palette": [
-      "#3b3c36",
-      "#5a5d5a",
+      "#8d8e88",
+      "#8b8e8a",
       "#939598",
-      "#dd4124",
+      "#ff6a4c",
       "#f2b705"
     ],
     "habitat": "ethereal",
@@ -2817,11 +2817,11 @@
     "particles": null,
     "speed": 0.8,
     "palette": [
-      "#3b3c36",
+      "#8d8e88",
       "#ddd9d1",
-      "#5a5d5a",
+      "#8b8e8a",
       "#333336",
-      "#dd4124"
+      "#ff6a4c"
     ],
     "habitat": "terrestrial",
     "allowed_effects": [
@@ -2842,7 +2842,7 @@
     "speed": 1.0,
     "palette": [
       "#a7c957",
-      "#4f7942",
+      "#6f9b62",
       "#c6c8ca",
       "#eca3b5",
       "#f5e050"
@@ -2889,10 +2889,10 @@
     "particles": null,
     "speed": 1.0,
     "palette": [
-      "#c35214",
+      "#ec7741",
       "#f2b705",
       "#f4f5f0",
-      "#dd4124",
+      "#ff6a4c",
       "#f4f5f5"
     ],
     "habitat": "terrestrial",
@@ -2913,7 +2913,7 @@
     "particles": null,
     "speed": 1.0,
     "palette": [
-      "#dd4124",
+      "#ff6a4c",
       "#f4f5f5",
       "#fa7268",
       "#fa7268",
@@ -2935,7 +2935,7 @@
     "speed": 1.0,
     "palette": [
       "#f4f5f5",
-      "#99785d",
+      "#ac8b6f",
       "#ddd9d1",
       "#eca3b5",
       "#f5e050"
@@ -2981,9 +2981,9 @@
     "speed": 1.0,
     "palette": [
       "#56c6a9",
-      "#4f7942",
+      "#6f9b62",
       "#c9d3d8",
-      "#dd4124",
+      "#ff6a4c",
       "#f5e050"
     ],
     "habitat": "serpentine",
