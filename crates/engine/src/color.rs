@@ -761,8 +761,8 @@ mod tests {
         let kittens_p = get_natural_palette("kittens");
         assert_eq!(cat_p, kittens_p);
         assert!(cat_p.contains(&(244, 245, 245))); // white
-        assert!(cat_p.contains(&(195, 82, 20))); // ginger
-        assert!(cat_p.contains(&(115, 74, 46))); // brown
+        assert!(cat_p.contains(&(236, 119, 65))); // ginger (luminance-raised per contrast mandate; was 195,82,20)
+        assert!(cat_p.contains(&(182, 137, 107))); // brown (luminance-raised per contrast mandate; was 115,74,46)
         assert!(cat_p.contains(&(236, 163, 181))); // pink nose
         assert!(cat_p.contains(&(33, 34, 36))); // black
 
@@ -801,7 +801,7 @@ mod tests {
         // Hamster: Pantone Warm Sand & Fawn
         let hamster_p = get_natural_palette("hamster");
         assert!(hamster_p.contains(&(191, 162, 126)));
-        assert!(hamster_p.contains(&(153, 120, 93)));
+        assert!(hamster_p.contains(&(172, 139, 111))); // luminance-raised (was 153,120,93)
     }
 
     #[test]
