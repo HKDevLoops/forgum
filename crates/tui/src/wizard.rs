@@ -1740,7 +1740,12 @@ impl UninstallerWizard {
         ];
 
         for log in &report.logs {
-            report_lines.push(Line::from(format!("  {log}")));
+            // Defense in depth: report strings are already sanitized at
+            // construction in `perform_uninstallation`; strip again at the
+            // rendering sink so a TUI line can never be forged.
+            let safe = forgum_platform::encoding::strip_ansi_and_controls(log)
+                .replace(['\n', '\r', '\u{2028}', '\u{2029}'], " ");
+            report_lines.push(Line::from(format!("  {safe}")));
         }
 
         if !report.errors.is_empty() {
@@ -1750,7 +1755,9 @@ impl UninstallerWizard {
                 Style::default().fg(theme::METEOR_RED),
             )));
             for err in &report.errors {
-                report_lines.push(Line::from(format!("  ✗ {err}")));
+                let safe = forgum_platform::encoding::strip_ansi_and_controls(err)
+                    .replace(['\n', '\r', '\u{2028}', '\u{2029}'], " ");
+                report_lines.push(Line::from(format!("  ✗ {safe}")));
             }
         }
 

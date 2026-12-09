@@ -205,6 +205,16 @@ pub fn perform_uninstallation(mode: UninstallMode) -> UninstallReport {
         logs.push("Soft mode active: preserved configuration in ~/.config/forgum/".to_string());
     }
 
+    // CWE-150: every log/error string may embed env-derived paths and
+    // OS error text. Neutralize control chars and collapse newlines so
+    // reporters (CLI runner, TUI wizard) can never be line-forged or
+    // OSC-injected by a hostile path/name.
+    let sanitize = |s: String| -> String {
+        crate::encoding::strip_ansi_and_controls(&s)
+            .replace(['\n', '\r', '\u{2028}', '\u{2029}'], " ")
+    };
+    let logs = logs.into_iter().map(sanitize).collect();
+    let errors = errors.into_iter().map(sanitize).collect();
     UninstallReport {
         mode,
         shells_cleaned,

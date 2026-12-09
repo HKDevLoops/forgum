@@ -838,7 +838,16 @@ impl Dec2026Presenter {
         }
         self.frame.extend_from_slice(DEC2026_END);
         match out.write_all(&self.frame) {
-            Ok(()) => out.flush(),
+            Ok(()) => match out.flush() {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    // BEGIN may have been delivered even though the flush
+                    // failed — try to close the sync block anyway.
+                    let _ = out.write_all(DEC2026_END);
+                    let _ = out.flush();
+                    Err(e)
+                }
+            },
             Err(e) => {
                 // Best effort: close the sync block if BEGIN was delivered.
                 let _ = out.write_all(DEC2026_END);
