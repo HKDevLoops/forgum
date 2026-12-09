@@ -1086,24 +1086,21 @@ pub fn detect_color_level() -> ColorLevel {
 
 /// Whether the terminal is believed to support DEC 2026 synchronized updates.
 ///
-/// Returns `true` only when stdout is a tty AND either the detected emulator
-/// supports it, or an allowlisted `TERM_PROGRAM` is set.
+/// Probe-verified only: the legacy path consults the same process-cached
+/// DECRQM probe as the presenter (probe must report
+/// [`Dec2026ProbeResult::Supported`]) and the multiplexer veto must not
+/// block sync. A terminal that never answered the DECRQM query — the
+/// common conpty/winpty/minimal-emulator case this probe exists for —
+/// gets no DEC markers, no matter what its `TERM_PROGRAM` claims.
 #[must_use]
 pub fn detect_sync_support() -> bool {
     if !is_stdout_tty() && !has_controlling_terminal() {
         return false;
     }
-    let emu = detect_terminal_emulator();
-    if emu.supports_sync_updates() {
-        return true;
+    if probe_dec2026_sync_cached() != Dec2026ProbeResult::Supported {
+        return false;
     }
-    if let Ok(tp) = std::env::var("TERM_PROGRAM") {
-        match tp.to_ascii_lowercase().as_str() {
-            "vscode" | "tabby" | "hyper" => return true,
-            _ => {}
-        }
-    }
-    false
+    !MuxSyncEvidence::from_env().blocks_sync()
 }
 
 /// Best-effort detection of a graphics protocol the terminal understands.
@@ -1193,23 +1190,41 @@ fn scan_decrqm_2026_response(bytes: &[u8]) -> Option<Dec2026ProbeResult> {
     if bytes.len() < PREFIX.len() + 3 {
         return None;
     }
-    // First complete framed sequence wins; Pv 1/2 = supported, anything
-    // else (0 = not implemented, other values) is conservatively unsupported.
-    for start in 0..=(bytes.len() - PREFIX.len() - 3) {
-        if &bytes[start..start + PREFIX.len()] != PREFIX {
-            continue;
-        }
-        let digit = bytes[start + PREFIX.len()];
-        let dollar = bytes[start + PREFIX.len() + 1];
-        let final_byte = bytes[start + PREFIX.len() + 2];
-        if dollar == b'$' && (final_byte == b'y' || final_byte == b'p') {
-            return Some(match digit {
-                b'1' | b'2' => Dec2026ProbeResult::Supported,
-                _ => Dec2026ProbeResult::Unsupported,
-            });
+    // The LAST complete framed sequence wins: a frame answered late must
+    // not be displaced by a stale prefix typed before it, and a frame that
+    // was split by an accumulation drain remains parseable once its tail
+    // arrives.
+    // Pv 1/2 = supported, anything else (0 = not implemented) is
+    // conservatively unsupported.
+    let mut decision = None;
+    let mut start = 0;
+    while start + PREFIX.len() + 3 <= bytes.len() {
+        match bytes[start..]
+            .windows(PREFIX.len())
+            .position(|w| w == PREFIX)
+        {
+            Some(off) => {
+                let frame_start = start + off;
+                if frame_start + PREFIX.len() + 3 <= bytes.len() {
+                    let digit = bytes[frame_start + PREFIX.len()];
+                    let dollar = bytes[frame_start + PREFIX.len() + 1];
+                    let final_byte = bytes[frame_start + PREFIX.len() + 2];
+                    if dollar == b'$' && (final_byte == b'y' || final_byte == b'p') {
+                        decision = Some(match digit {
+                            b'1' | b'2' => Dec2026ProbeResult::Supported,
+                            _ => Dec2026ProbeResult::Unsupported,
+                        });
+                        start = frame_start + PREFIX.len() + 3;
+                        continue;
+                    }
+                }
+                // Incomplete trailing frame: stop and wait for more bytes.
+                break;
+            }
+            None => break,
         }
     }
-    None
+    decision
 }
 
 /// Parse a (possibly streamed) DECRQM Mode 2026 response buffer.
@@ -1303,7 +1318,14 @@ pub fn probe_dec2026_sync_cached() -> Dec2026ProbeResult {
 /// multiplexer evidence.
 #[must_use]
 pub fn dec2026_presenter_should_enable_current() -> bool {
-    dec2026_presenter_should_enable(probe_dec2026_sync_cached(), MuxSyncEvidence::from_env())
+    let mux = MuxSyncEvidence::from_env();
+    // Skip the probe entirely when multiplexer evidence already vetoes
+    // sync: probing would consume stdin (type-ahead) for a result the
+    // decision cannot use.
+    if mux.blocks_sync() {
+        return false;
+    }
+    dec2026_presenter_should_enable(probe_dec2026_sync_cached(), mux)
 }
 
 /// Probe DEC 2026 support with a bounded DECRQM round-trip.
@@ -1335,6 +1357,12 @@ pub fn probe_dec2026_sync(timeout: std::time::Duration) -> Dec2026ProbeResult {
     {
         return Dec2026ProbeResult::Unsupported;
     }
+    // Never race a type-ahead buffer: if the console already holds
+    // unread input, probing could interleave with (and consume) bytes
+    // the shell or the user owns. Skip the probe instead.
+    if console_input_pending() {
+        return Dec2026ProbeResult::Unsupported;
+    }
     let Some(_mode) = ProbeInputMode::acquire() else {
         return Dec2026ProbeResult::Unsupported;
     };
@@ -1345,18 +1373,34 @@ pub fn probe_dec2026_sync(timeout: std::time::Duration) -> Dec2026ProbeResult {
         }
     }
     let deadline = Instant::now() + timeout;
+    // Windows (PTY/conpty): the reader thread owns the blocking
+    // `ReadFile`; this thread only waits on the channel until the
+    // deadline and then cancels + joins the reader on every exit
+    // path, so a terminal that never answers cannot hang startup.
     #[cfg(windows)]
-    {
-        // Windows (PTY/conpty): the reader thread owns the blocking
-        // `ReadFile`; this thread only waits on the channel until the
-        // deadline and then cancels + joins the reader on every exit
-        // path, so a terminal that never answers cannot hang startup.
+    let result = {
         let (result, _reader_joined) =
-            run_dec2026_probe_loop_threaded(deadline, read_chunk_blocking_windows);
-        return result;
-    }
+            run_dec2026_probe_loop_threaded(deadline, read_chunk_windows_wait);
+        result
+    };
     #[cfg(not(windows))]
-    run_dec2026_probe_loop(deadline, read_available_within)
+    let result = run_dec2026_probe_loop(deadline, read_available_within);
+    result
+}
+
+/// Cap the probe accumulation buffer without ever cutting through a
+/// framed DECRQM reply: drop everything before the last ESC byte (a
+/// reply always starts with ESC), or everything when no ESC is present.
+fn trim_accumulated_keep_last_frame(accumulated: &mut Vec<u8>) {
+    if accumulated.len() <= 1024 {
+        return;
+    }
+    match accumulated.iter().rposition(|&b| b == 0x1b) {
+        Some(i) => {
+            accumulated.drain(..i);
+        }
+        None => accumulated.clear(),
+    }
 }
 
 /// Probe read loop, generic over the chunk reader so tests can inject an
@@ -1399,9 +1443,10 @@ where
                 accumulated.extend_from_slice(&buf[..n]);
                 // A genuine DECRQM reply is a handful of bytes; cap the
                 // accumulation so a chatty input stream cannot grow it.
-                if accumulated.len() > 1024 {
-                    accumulated.drain(..512);
-                }
+                // Never drain into the middle of a framed reply: keep
+                // everything from the last ESC so a split frame stays
+                // parseable once its tail arrives.
+                trim_accumulated_keep_last_frame(&mut accumulated);
             }
             None => break,
         }
@@ -1416,12 +1461,12 @@ where
     }
 }
 
-/// How long the probe waits, after cancelling the reader, for the reader
-/// thread to actually finish before detaching it. A reader blocked in a
-/// Windows synchronous `ReadFile` returns almost immediately once
-/// `CancelSynchronousIo` aborts it, so this bound is only ever reached by
-/// a reader stuck in an operation cancellation cannot interrupt (the
-/// detached thread then exits on its own when that operation returns).
+/// How long the probe waits, after the stop flag is set, for the reader
+/// thread to finish before detaching it. The Windows reader observes the
+/// flag within ~10 ms (it waits on the console handle in 10 ms slices and
+/// re-checks the flag each iteration), so this bound is belt-and-braces —
+/// reaching it means the thread is wedged inside a kernel call, and a
+/// detached-but-exited-on-wake thread is the only fallback.
 const DEC2026_READER_JOIN_BOUND: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Probe loop on a dedicated reader thread — the Windows path.
@@ -1437,15 +1482,13 @@ const DEC2026_READER_JOIN_BOUND: std::time::Duration = std::time::Duration::from
 ///
 /// On EVERY exit path (supported / unsupported / timeout / reader end)
 /// the reader is stopped via [`stop_dec2026_reader_thread`]: the stop
-/// flag is set, any pending synchronous I/O on the reader thread is
-/// cancelled with `CancelSynchronousIo` (Windows), and the thread is
-/// joined within [`DEC2026_READER_JOIN_BOUND`]. The returned `joined`
-/// flag reports whether that join completed; when it is `false` the
-/// cancelled thread was detached rather than leaked (it exits as soon
-/// as its blocked operation unwinds) so no reader remains to consume
-/// future keystrokes either way. The `stop` flag is also passed to
-/// `read_chunk` so cooperative readers can abandon a long wait promptly;
-/// the Windows `ReadFile` reader ignores it and relies on cancellation.
+/// flag is set and the reader is joined within [`DEC2026_READER_JOIN_BOUND`].
+/// The Windows reader never sits inside an uninterruptible blocking
+/// `ReadFile` — it waits on the console handle with `WaitForSingleObject`
+/// in 10 ms slices and only reads when the OS reports input pending, so a
+/// set stop flag is observed within ~10 ms and no byte is consumed after
+/// it. The `stop` flag is also passed to `read_chunk`; each iteration
+/// re-checks it before waiting or reading.
 fn run_dec2026_probe_loop_threaded<F>(
     deadline: std::time::Instant,
     mut read_chunk: F,
@@ -1503,10 +1546,8 @@ where
             Ok(chunk) => {
                 accumulated.extend_from_slice(&chunk);
                 // Same accumulation cap as the polling loop: a genuine
-                // DECRQM reply is a handful of bytes.
-                if accumulated.len() > 1024 {
-                    accumulated.drain(..512);
-                }
+                // DECRQM reply is a handful of bytes. Keep the frame tail.
+                trim_accumulated_keep_last_frame(&mut accumulated);
             }
             // Timeout: deadline reached with the reader still blocked.
             // Disconnected: reader ended (error / no more data) early.
@@ -1532,13 +1573,13 @@ fn decision_for_threaded_probe(accumulated: &[u8]) -> Dec2026ProbeResult {
     }
 }
 
-/// Stop the probe reader thread: set the cooperative stop flag, cancel
-/// its pending synchronous I/O (Windows), then join it within
-/// [`DEC2026_READER_JOIN_BOUND`]. Returns `true` iff the join completed;
-/// on bound expiry the handle is dropped (detaching the thread), which
-/// still exits once its blocked operation returns — and on Windows the
-/// preceding cancellation is what makes that return prompt, so no
-/// reader is left behind to steal future keystrokes.
+/// Stop the probe reader thread: set the cooperative stop flag, then
+/// join within [`DEC2026_READER_JOIN_BOUND`]. The Windows reader waits
+/// on the console handle in 10 ms slices and re-checks the flag each
+/// slice, so it observes the stop within ~10 ms — far inside the bound.
+/// Returns `true` iff the join completed; on bound expiry the handle is
+/// dropped (detached), which is only reachable if the thread is wedged
+/// inside a kernel call the wait cannot interrupt.
 fn stop_dec2026_reader_thread(
     handle: std::thread::JoinHandle<()>,
     stop: &std::sync::atomic::AtomicBool,
@@ -1546,9 +1587,6 @@ fn stop_dec2026_reader_thread(
     use std::sync::atomic::Ordering;
 
     stop.store(true, Ordering::SeqCst);
-    #[cfg(windows)]
-    cancel_reader_synchronous_io(&handle);
-
     let join_deadline = std::time::Instant::now() + DEC2026_READER_JOIN_BOUND;
     while !handle.is_finished() {
         if std::time::Instant::now() >= join_deadline {
@@ -1557,25 +1595,6 @@ fn stop_dec2026_reader_thread(
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     handle.join().is_ok()
-}
-
-/// Abort any synchronous I/O (the blocking `ReadFile`) pending on the
-/// reader thread so it unwinds immediately instead of hanging in the
-/// kernel waiting for input nobody needs any more.
-#[cfg(windows)]
-#[allow(unsafe_code)]
-fn cancel_reader_synchronous_io(handle: &std::thread::JoinHandle<()>) {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::HANDLE;
-    use windows_sys::Win32::System::IO::CancelSynchronousIo;
-
-    // SAFETY: `handle` is the live reader thread's native handle and
-    // `CancelSynchronousIo` only aborts synchronous I/O operations
-    // issued by that thread; a `false` return (nothing pending) is
-    // harmless and the cooperative stop flag still applies.
-    unsafe {
-        CancelSynchronousIo(handle.as_raw_handle() as HANDLE);
-    }
 }
 
 /// Raw-ish stdin mode held only for the probe window; restores the exact
@@ -1619,6 +1638,36 @@ impl Drop for ProbeInputMode {
             libc::tcsetattr(fd, libc::TCSANOW, &self.saved);
         }
     }
+}
+
+/// On Windows, check whether the console input buffer already holds
+/// events before the probe writes its query. If the user (or anything
+/// else) left bytes pending, the probe would race them into the same
+/// buffer; skip the probe entirely instead of risking swallowing input
+/// that the shell owns. This is the guard for the "probe must never eat
+/// type-ahead" invariant on the only platform where we can cheaply ask.
+/// Returns `true` when input is pending (caller must skip the probe).
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn console_input_pending() -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Console::{
+        GetNumberOfConsoleInputEvents, GetStdHandle, STD_INPUT_HANDLE,
+    };
+
+    let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    let mut events: u32 = 0;
+    // SAFETY: `handle` is the process console input handle; `events` is a
+    // valid out-pointer for a single u32. On any failure we report "no
+    // pending input" and let the probe proceed — the wait/poll reader
+    // still can't block past the deadline.
+    let ok = unsafe { GetNumberOfConsoleInputEvents(handle, &mut events) };
+    ok != 0 && events > 0
+}
+
+#[cfg(not(windows))]
+fn console_input_pending() -> bool {
+    false
 }
 
 #[cfg(windows)]
@@ -1687,6 +1736,48 @@ fn stdin_readable_within(timeout: std::time::Duration) -> bool {
     ret > 0 && (pfd.revents & libc::POLLIN) != 0
 }
 
+/// Outcome of one bounded wait for input readiness on Windows.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitOutcome {
+    /// The console reports input pending; the caller may read without blocking.
+    Signaled,
+    /// No input yet; the caller re-checks the stop flag and waits again.
+    Pending,
+    /// The wait primitive itself failed; give up.
+    Failed,
+}
+
+/// Core of the Windows reader loop, factored out so it is testable on
+/// any platform. `wait` must be non-blocking (bounded by the console
+/// slice) and return [`WaitOutcome::Signaled`] only when bytes are
+/// actually readable. The stop flag is checked BEFORE every wait and
+/// before every read, so a `Signaled` that races a stop still exits
+/// without touching the console — no byte is consumed after the reader
+/// is asked to stop.
+#[cfg(any(windows, test))]
+fn wait_then_read<W, R>(
+    stop: &std::sync::atomic::AtomicBool,
+    wait: &mut W,
+    read: &mut R,
+    buf: &mut [u8],
+) -> Option<usize>
+where
+    W: FnMut() -> WaitOutcome,
+    R: FnMut(&mut [u8]) -> Option<usize>,
+{
+    loop {
+        if stop.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
+        match wait() {
+            WaitOutcome::Signaled => return read(buf),
+            WaitOutcome::Pending => {}
+            WaitOutcome::Failed => return None,
+        }
+    }
+}
+
 /// Unix probe read: `poll` first, then a read already bounded by the
 /// probe termios (`VMIN=0`/`VTIME=1`), so this can never block past the
 /// deadline by more than one VTIME tick. Unchanged behaviour.
@@ -1702,49 +1793,66 @@ fn read_available_within(deadline: std::time::Instant, buf: &mut [u8]) -> Option
     }
 }
 
-/// Windows probe read chunk: one BLOCKING `ReadFile` on stdin. This is
-/// only ever called on the dedicated reader thread spawned by
-/// `run_dec2026_probe_loop_threaded`, never on the probing thread:
-/// `PeekNamedPipe` blocks on PTY console-input handles (winpty/conpty),
-/// which is what hung the previous main-thread read path past its
-/// deadline. Blocking here is safe because the probing thread enforces
-/// the deadline via the channel timeout and, on every exit path,
-/// aborts this read with `CancelSynchronousIo` (`ERROR_OPERATION_ABORTED`
-/// → `None` below) and joins the reader before the probe returns, so
-/// no thread is left consuming future keystrokes. The `stop` flag is
-/// unused here — cancellation, not the flag, unblocks `ReadFile`.
+/// Windows probe read chunk: wait for pending console input with
+/// `WaitForSingleObject` in 10 ms slices (console input handles are
+/// waitable) and only call `ReadFile` once the OS reports input pending.
+/// Unlike a straight blocking `ReadFile`, this can never sit past the
+/// stop flag: each slice re-checks `stop` and the find-then-read race is
+/// at most one 10 ms slice. `ReadConsoleInput`-class bytes arrive attached
+/// to key events; `ReadFile` on the console input handle returns them
+/// raw, which is what the DECRQM scan expects.
+///
+/// Called only from the dedicated reader thread spawned by
+/// `run_dec2026_probe_loop_threaded`; the probing thread applies the
+/// deadline via the channel timeout and joins this reader on every exit
+/// path, so no reader is left behind to consume future keystrokes.
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn read_chunk_blocking_windows(
+fn read_chunk_windows_wait(
     buf: &mut [u8],
-    _stop: &std::sync::atomic::AtomicBool,
+    stop: &std::sync::atomic::AtomicBool,
 ) -> Option<usize> {
     use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows_sys::Win32::Storage::FileSystem::ReadFile;
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE};
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
     if buf.is_empty() {
         return None;
     }
-    let handle = std::io::stdin().as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
-    let mut read: u32 = 0;
-    // SAFETY: `buf` holds `buf.len()` writable bytes and `read` is a
-    // valid out-param; `handle` is stdin's handle, borrowed only for the
-    // duration of this call by the reader thread that owns the probe's
-    // blocking read (see the fn doc on cancellation).
-    let ok = unsafe {
-        ReadFile(
-            handle,
-            buf.as_mut_ptr(),
-            buf.len() as u32,
-            &mut read,
-            std::ptr::null_mut(),
-        )
-    };
-    if ok == 0 || read == 0 {
-        None
-    } else {
-        Some(read as usize)
+    let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    if handle == INVALID_HANDLE_VALUE {
+        return None;
     }
+    let wait = || unsafe {
+        match WaitForSingleObject(handle, 10) {
+            WAIT_OBJECT_0 => WaitOutcome::Signaled,
+            WAIT_TIMEOUT => WaitOutcome::Pending,
+            _ => WaitOutcome::Failed,
+        }
+    };
+    let read = |out: &mut [u8]| {
+        let mut n: u32 = 0;
+        // SAFETY: `out` is a valid writable buffer of `out.len()` bytes;
+        // `n` is a valid out-pointer; `handle` is the process console
+        // input handle owned by the reader thread for this call only.
+        let ok = unsafe {
+            ReadFile(
+                handle,
+                out.as_mut_ptr(),
+                out.len() as u32,
+                &mut n,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 || n == 0 {
+            None
+        } else {
+            Some(n as usize)
+        }
+    };
+    wait_then_read(stop, &mut { wait }, &mut { read }, buf)
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -1829,14 +1937,12 @@ mod tests {
         std::env::remove_var("WT_PROFILE_ID");
         std::env::set_var("TERM", "dumb");
 
-        // With dumb terminal and no known program, detect_sync_support must be false.
-        assert!(!detect_sync_support());
-
-        // An allowlisted program returns true (when stdout is a tty).
+        // TERM=dumb: the probe short-circuits to Unsupported regardless
+        // of any allowlisted program, so sync stays off — even for an
+        // allowlisted emulator name, because only a positive DECRQM
+        // answer enables markers.
         std::env::set_var("TERM_PROGRAM", "WezTerm");
-        if is_stdout_tty() {
-            assert!(detect_sync_support());
-        }
+        assert!(!detect_sync_support());
 
         // Restore environment
         if let Some(v) = saved_wt_session {
@@ -2464,6 +2570,67 @@ mod tests {
             joined,
             "reader thread must be joined on the reader-end exit path"
         );
+    }
+
+    #[test]
+    fn wait_then_read_never_reads_after_stop_is_set() {
+        use std::sync::atomic::AtomicBool;
+        let stop = AtomicBool::new(true); // stop already set
+        let mut read_called = false;
+        let r = wait_then_read(
+            &stop,
+            &mut || WaitOutcome::Signaled,
+            &mut |_| {
+                read_called = true;
+                Some(1)
+            },
+            &mut [0u8; 8],
+        );
+        assert_eq!(r, None);
+        assert!(!read_called, "read must not run once stop is set");
+    }
+
+    #[test]
+    fn wait_then_read_returns_reader_result_when_signaled() {
+        use std::sync::atomic::AtomicBool;
+        let stop = AtomicBool::new(false);
+        let r = wait_then_read(
+            &stop,
+            &mut || WaitOutcome::Signaled,
+            &mut |buf| {
+                buf[0] = 0x1b;
+                Some(1)
+            },
+            &mut [0u8; 8],
+        );
+        assert_eq!(r, Some(1));
+    }
+
+    #[test]
+    fn wait_then_read_fails_closed_on_wait_failure() {
+        use std::sync::atomic::AtomicBool;
+        let stop = AtomicBool::new(false);
+        let r = wait_then_read(
+            &stop,
+            &mut || WaitOutcome::Failed,
+            &mut |_| Some(1),
+            &mut [0u8; 8],
+        );
+        assert_eq!(r, None);
+    }
+
+    #[test]
+    fn scan_prefers_last_complete_frame_and_ignores_stale_prefix() {
+        // Stale complete frame followed by the real one: the real one wins.
+        let bytes = b"[?2026;1$y noise [?2026;0$y";
+        assert_eq!(scan_decrqm_2026_response(bytes), Some(Dec2026ProbeResult::Unsupported));
+        let bytes2 = b"[?2026;0$y trailing [?2026;2$y";
+        assert_eq!(scan_decrqm_2026_response(bytes2), Some(Dec2026ProbeResult::Supported));
+        // Incomplete trailing frame: earlier complete frame still wins.
+        let bytes3 = b"[?2026;2$y then-garbage [?2026;";
+        assert_eq!(scan_decrqm_2026_response(bytes3), Some(Dec2026ProbeResult::Supported));
+        // Garbage with no frame at all.
+        assert_eq!(scan_decrqm_2026_response(b"hello world"), None);
     }
 
     #[test]

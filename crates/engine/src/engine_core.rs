@@ -1402,8 +1402,11 @@ fn resolve_subcell_mode(config: &SceneConfig) -> crate::framebuffer::SubCellMode
 /// marker only; it no longer gates the presenter, so the shipped default
 /// build can sync on any terminal whose probe says supported.
 fn presenter_requested() -> bool {
-    forgum_platform::dec2026_presenter_should_enable_current()
-        && !forgum_platform::graphics_renderer_available()
+    // Cheapest gates first: skip the DECRQM probe entirely when a graphics
+    // protocol is in play (presenter is predetermined off), so the probe
+    // never consumes stdin in that configuration either.
+    !forgum_platform::graphics_renderer_available()
+        && forgum_platform::dec2026_presenter_should_enable_current()
 }
 
 /// State owned exclusively by the RENDER thread.
@@ -1421,9 +1424,9 @@ struct RenderState {
     split_scroll: bool,
     guard: Option<crate::split_scroll::SplitOverlayGuard>,
     /// Single-writer DEC 2026 presenter; `Some` only when
-    /// `presenter_requested()` held at construction (runtime DECRQM probe
-    /// + multiplexer evidence). `None` keeps the legacy multi-write path
-    /// byte-identical.
+    /// `presenter_requested()` held at construction (runtime DECRQM
+    /// probe and multiplexer evidence). `None` keeps the legacy
+    /// multi-write path byte-identical.
     presenter: Option<renderer::Dec2026Presenter>,
     /// Reused prefix buffer for presenter frames (resize/full-redraw
     /// clears, generated allocation-free into this Vec).
@@ -1648,8 +1651,15 @@ impl RenderState {
                     // still emit any buffered margin-reset bytes as a
                     // prefix-only frame inside the single DEC pair. An
                     // empty prefix is a silent no-op in the presenter.
-                    let presenter = self.presenter.as_mut().expect("presenter checked Some");
-                    presenter.present_frame(&mut self.out, &self.prefix_buf, cells, cols, &[])?;
+                    if let Some(presenter) = self.presenter.as_mut() {
+                        presenter.present_frame(
+                            &mut self.out,
+                            &self.prefix_buf,
+                            cells,
+                            cols,
+                            &[],
+                        )?;
+                    }
                     return Ok(());
                 }
             }
@@ -1680,7 +1690,12 @@ impl RenderState {
             } else {
                 damage
             };
-            let presenter = self.presenter.as_mut().expect("presenter checked Some");
+            // Invariant: presenter is Some on this branch (checked above);
+            // avoid an expect in favor of a silent no-op consistent with
+            // the suspended-overlay branch above.
+            let Some(presenter) = self.presenter.as_mut() else {
+                return Ok(());
+            };
             presenter.present_frame(&mut self.out, &self.prefix_buf, cells, cols, active_damage)?;
             if self.front.len() == cells.len() {
                 self.front.clone_from_slice(cells);
@@ -1750,12 +1765,17 @@ impl RenderState {
             if sync {
                 let _ = self.out.write_all(b"\x1b[?2026h");
             }
-            self.renderer
-                .render_damage(&mut self.out, cells, cols, active_damage)?;
+            // DEC 2026 END must be emitted even when render_damage
+            // fails, or the terminal is left stuck in synchronized-update
+            // mode (frame never presented). Capture, close, then propagate.
+            let render_result =
+                self.renderer
+                    .render_damage(&mut self.out, cells, cols, active_damage);
             if sync {
                 let _ = self.out.write_all(b"\x1b[?2026l");
             }
             let _ = self.out.flush();
+            render_result?;
         }
 
         // Update front buffer by copying in the frame's cells.

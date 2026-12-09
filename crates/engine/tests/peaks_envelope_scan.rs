@@ -64,9 +64,12 @@ fn peaks_envelope_scan_0_to_2000() {
             max_slope = s;
         }
     }
-    eprintln!("peaks envelope: n={} max_slope={:.4} rows/x-unit max_h={:.4}",
-        h.len(), max_slope,
-        h.iter().cloned().fold(0.0f32, f32::max));
+    eprintln!(
+        "peaks envelope: n={} max_slope={:.4} rows/x-unit max_h={:.4}",
+        h.len(),
+        max_slope,
+        h.iter().cloned().fold(0.0f32, f32::max)
+    );
     assert!(
         max_slope < 20.0,
         "slope bound exceeded: {max_slope} rows per x-unit (discontinuity?)"
@@ -79,6 +82,9 @@ fn peaks_envelope_scan_0_to_2000() {
     // 5) Walk-relevant times: t offsets used by the walk effect over a 60s run.
     for time in [10.0f32, 30.0, 60.0, 72.0] {
         let ht = sample(time);
-        assert!(ht.iter().all(|v| v.is_finite()), "non-finite at time={time}");
+        assert!(
+            ht.iter().all(|v| v.is_finite()),
+            "non-finite at time={time}"
+        );
     }
 }

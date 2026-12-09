@@ -2016,6 +2016,13 @@ pub fn parse_args(argv: Vec<String>) -> Result<(Args, Option<Commands>), CliErro
 
     let text = cli.text.or(extra_text);
     let think = cli.think || is_think;
+    // clap yields `Some("")` for an explicitly empty `--cow=` / `--animal=`
+    // on this and every subcommand, so the empty-name warning fires naturally
+    // with no argv pre-scan (a raw token scan would misfire on prompt text
+    // and `--`-terminated trailing args). Keep root-wins precedence, as with
+    // any explicitly given root flag. The load-bearing half of the empty-cow
+    // fix lives in `runner.rs` (post-merge restore, because `config::merge`
+    // treats "" as unset), not here.
     let cow = cli.cow.or(sub_cow);
     let sub_list = match &cli.command {
         Some(Commands::List { category }) => Some(category.clone()),
@@ -2868,10 +2875,7 @@ pub fn validate_cli_values(cli: &Cli, command: &Option<Commands>) -> Result<(), 
             // `ContrastMode::from_str_loose` has always honored downstream
             // (high/low/acrylic/hc/vivid/...), normalized the same way
             // that parser cleans input (lowercase, drop '-', '_', ' ').
-            let normalized = cm
-                .trim()
-                .to_ascii_lowercase()
-                .replace(['-', '_', ' '], "");
+            let normalized = cm.trim().to_ascii_lowercase().replace(['-', '_', ' '], "");
             const CONTRAST_ALIASES: &[&str] = &[
                 "standard",
                 "low",
@@ -3654,6 +3658,75 @@ mod tests {
             let (a, _) = parse(&["forgum", "--contrast-mode", valid]);
             assert_eq!(a.contrast_mode.as_deref(), Some(valid));
         }
+    }
+
+    #[test]
+    fn empty_cow_equals_value_preserved_for_warning_path() {
+        // clap yields `Some("")` for an explicitly empty `--cow=` — the
+        // resolver warns (empty = unknown mascot) instead of silently
+        // rendering the default cow. Regression test for the argv pre-scan
+        // removal: no token-level guessing, clap's parse is authoritative.
+        let (a1, _) = parse(&["forgum", "--cow="]);
+        assert_eq!(a1.cow, Some(String::new()));
+        let cfg = build_scene_config(&a1).unwrap();
+        assert_eq!(cfg.cow, "");
+
+        let (a2, _) = parse(&["forgum", "--animal="]);
+        assert_eq!(a2.cow, Some(String::new()));
+
+        // Non-empty and absent forms are unaffected.
+        let (a3, _) = parse(&["forgum", "--cow", "tux"]);
+        assert_eq!(a3.cow.as_deref(), Some("tux"));
+        let (a4, _) = parse(&["forgum"]);
+        assert_eq!(a4.cow, None);
+
+        // Short-flag and separate-empty-argument forms.
+        let (a5, _) = parse(&["forgum", "-c="]);
+        assert_eq!(a5.cow, Some(String::new()));
+        let (a6, _) = parse(&["forgum", "--cow", ""]);
+        assert_eq!(a6.cow, Some(String::new()));
+
+        // Subcommand-scoped empty values reach the subcommand payload,
+        // not the root arg — including fetch, which has its own --cow.
+        let (a7, cmd) = parse(&["forgum", "fetch", "--cow="]);
+        assert_eq!(a7.cow, None);
+        assert_eq!(
+            match cmd {
+                Some(Commands::Fetch { cow, .. }) => cow,
+                _ => panic!("expected Fetch"),
+            },
+            Some(String::new())
+        );
+
+        // A root-level empty flag must not shadow the subcommand value:
+        // root is authoritative by design (consistent with non-empty case).
+        let (a8, cmd8) = parse(&["forgum", "--cow=", "render", "--cow", "tux"]);
+        assert_eq!(a8.cow, Some(String::new()));
+        assert_eq!(
+            match cmd8 {
+                Some(Commands::Render { cow, .. }) => cow,
+                _ => panic!("expected Render"),
+            },
+            Some(String::from("tux"))
+        );
+
+        // Trailing-var-arg prompt swallows --cow= as text; it must NOT
+        // set the root cow flag (the old argv scan false-positived here).
+        let (a9, _) = parse(&["forgum", "ai", "hello", "--cow="]);
+        assert_eq!(a9.cow, None);
+
+        // Render subcommand `--cow=` alone: the merged Args.cow carries the
+        // subcommand's empty value up (root absent → sub wins), which is what
+        // routes the empty name into the warning path instead of default.
+        let (a10, cmd10) = parse(&["forgum", "render", "--cow="]);
+        assert_eq!(a10.cow, Some(String::new()));
+        assert_eq!(
+            match cmd10 {
+                Some(Commands::Render { cow, .. }) => cow,
+                _ => panic!("expected Render"),
+            },
+            Some(String::new())
+        );
     }
 
     #[test]

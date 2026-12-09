@@ -156,9 +156,13 @@ commit. It will evolve — that's expected; keep the delta small and reviewed.
 
 - Any task that needs the operator/user posts its exact question as a card
   comment (prefix `QUESTION:`) and moves to Blocked(kind=needs_input).
-- The 10-min cron surfaces every needs_input card in the session as
-  `INPUT NEEDED` with the exact question. The operator answers **in chat
-  via the question form** (clarify), never by editing cards directly.
+  **Every such question is asked in the orchestrator chat via the question
+  form — always, never left to sit in cards/inbox.** At each session turn the
+  orchestrator checks blocked/needs_input cards and asks here immediately.
+- **Inbox is status-only.** The 10-min cron surfaces every needs_input card
+  in its inbox report; the operator answers **in chat via the question form**
+  (clarify), never by editing cards directly. At each session turn the
+  orchestrator checks for needs_input cards and asks here immediately.
 - The orchestrator then relays: `hermes kanban comment <id> "OPERATOR
   ANSWER: ..."` and moves the card (unblock/promote). External harness
   sessions (opencode/kilocode) follow the same rule: their questions go to

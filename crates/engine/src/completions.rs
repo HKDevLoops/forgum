@@ -3538,11 +3538,13 @@ pub const CONTRAST_MODE_CHOICES: &[ChoiceMeta] = &[
     },
     ChoiceMeta {
         value: "acrylic_glass",
-        description: "Transparency compensation (elevated luminance & saturation for acrylic/glass)",
+        description:
+            "Transparency compensation (elevated luminance & saturation for acrylic/glass)",
     },
     ChoiceMeta {
         value: "high_contrast",
-        description: "Maximum contrast floor and bold strokes for low opacity & direct glare (alias: high)",
+        description:
+            "Maximum contrast floor and bold strokes for low opacity & direct glare (alias: high)",
     },
     ChoiceMeta {
         value: "vibrant",
@@ -4558,6 +4560,7 @@ pub fn format_unknown_subcommand_error(
     });
     let mut out = format!("❌ Error: Unrecognized subcommand '{invalid_sub}'.");
     if let Some(c) = closest {
+        let c = crate::sanitize::terminal_text_single_line(c);
         out.push_str(&format!("\n💡 Did you mean '{c}'?"));
     }
     out.push_str("\n\nAvailable subcommands:");
@@ -4578,6 +4581,7 @@ pub fn format_unknown_subcommand_flag_error(
     let invalid_flag = crate::sanitize::terminal_text_single_line(invalid_flag);
     let mut out = format!("❌ Error: Unknown flag '{invalid_flag}' for subcommand '{subcmd}'.");
     if let Some(c) = closest {
+        let c = crate::sanitize::terminal_text_single_line(c);
         out.push_str(&format!("\n💡 Did you mean '{c}'?"));
     }
     out.push_str(&format!("\n\nValid flags for '{subcmd}':"));
@@ -4596,6 +4600,7 @@ pub fn format_unknown_root_flag_error(
     let invalid_flag = crate::sanitize::terminal_text_single_line(invalid_flag);
     let mut out = format!("❌ Error: Unknown flag '{invalid_flag}'.");
     if let Some(c) = closest {
+        let c = crate::sanitize::terminal_text_single_line(c);
         out.push_str(&format!("\n💡 Did you mean '{c}'?"));
     }
     out.push_str("\n\nValid flags:");
@@ -4670,6 +4675,7 @@ pub fn format_unknown_config_key_error(
     let invalid_key = crate::sanitize::terminal_text_single_line(invalid_key);
     let mut out = format!("❌ Error: Unknown configuration key '{invalid_key}'.");
     if let Some(c) = closest {
+        let c = crate::sanitize::terminal_text_single_line(c);
         out.push_str(&format!("\n💡 Did you mean '{c}'?"));
     }
     out.push_str("\n\nSupported configuration keys:");
@@ -4690,6 +4696,7 @@ pub fn format_invalid_config_value_error(
     let invalid_val = crate::sanitize::terminal_text_single_line(invalid_val);
     let mut out = format!("❌ Error: Invalid value '{invalid_val}' for configuration key '{key}'.");
     if let Some(c) = closest {
+        let c = crate::sanitize::terminal_text_single_line(c);
         out.push_str(&format!("\n💡 Did you mean '{c}'?"));
     }
     out.push_str(&format!("\n\nValid values for '{key}':"));

@@ -99,7 +99,13 @@ fn run_inner() -> ExitCode {
             .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
             .unwrap_or_else(|| "unknown location".to_string());
         crate::log_error!("panic", "PANIC occurred at {}: {}", location, msg);
-        eprintln!("forgum panic at {}: {}", location, msg);
+        // The payload can carry externally-controlled text (e.g. a
+        // poisoned mascot name in a format! panic): never echo it raw.
+        eprintln!(
+            "forgum panic at {}: {}",
+            crate::sanitize::terminal_text_single_line(&location),
+            crate::sanitize::terminal_text_single_line(msg)
+        );
     }));
 
     let mut argv: Vec<String> = std::env::args().collect();
@@ -609,12 +615,12 @@ fn run_inner() -> ExitCode {
                 println!("Executing: \x1b[1;33m{}\x1b[0m\n", mode.title());
                 let report = forgum_platform::perform_uninstallation(mode);
                 for log in report.logs {
-                    println!("  {}", crate::sanitize::terminal_text(&log));
+                    println!("  {}", crate::sanitize::terminal_text_single_line(&log));
                 }
                 for err in report.errors {
                     eprintln!(
                         "  \x1b[1;31m✗\x1b[0m {}",
-                        crate::sanitize::terminal_text(&err)
+                        crate::sanitize::terminal_text_single_line(&err)
                     );
                 }
                 println!("\n\x1b[1;32m✓ Uninstallation completed.\x1b[0m");
@@ -916,7 +922,7 @@ fn run_inner() -> ExitCode {
                                         "{} [{}] {}",
                                         level_badge,
                                         crate::sanitize::terminal_text_single_line(&entry.target),
-                                        crate::sanitize::terminal_text(&entry.message)
+                                        crate::sanitize::terminal_text_single_line(&entry.message)
                                     );
                                 }
                             }
@@ -3570,6 +3576,12 @@ fn render_subcommand(args: cli::Args) -> ExitCode {
         }
     };
     scene = forgum_engine::config::merge(scene_input, scene);
+    // `merge` treats an empty cow as "unset" (keep base), which would
+    // silently swallow an explicitly empty `--cow=`. Restore it so the
+    // resolver's empty-name warning path fires (warn + default cow).
+    if args.cow.as_deref() == Some("") {
+        scene.cow = String::new();
+    }
     render_subcommand_with_scene(args, scene)
 }
 

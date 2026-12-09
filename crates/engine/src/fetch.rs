@@ -203,24 +203,32 @@ impl FetchInfo {
         let battery = check_battery_percent().map(|pct| format!("{pct:.0}%"));
 
         let (resolved_type, info_opt) = resolve_acceleration(AccelerationMode::Auto);
+        // Hardware-probe device names are external text (driver/OS
+        // strings): neutralize once, at construction (fetch accel sink).
+        let raw_accel_name = info_opt.map(|i| i.name);
+        let accel_name = |fallback: &str| {
+            let sanitized = crate::sanitize::terminal_text_single_line(
+                &raw_accel_name
+                    .clone()
+                    .unwrap_or_else(|| fallback.to_string()),
+            );
+            // A device name that sanitizes to nothing (e.g. pure escape
+            // payload) must not render as an empty field — fall back.
+            if sanitized.trim().is_empty() {
+                fallback.to_string()
+            } else {
+                sanitized
+            }
+        };
         let accel = match resolved_type {
             GpuDeviceType::Dedicated => {
-                let name = info_opt
-                    .map(|i| i.name)
-                    .unwrap_or_else(|| "GPU".to_string());
-                format!("Vulkan 1.3 Compute (Dedicated: {name})")
+                format!("Vulkan 1.3 Compute (Dedicated: {})", accel_name("GPU"))
             }
             GpuDeviceType::Integrated => {
-                let name = info_opt
-                    .map(|i| i.name)
-                    .unwrap_or_else(|| "APU".to_string());
-                format!("Vulkan Compute (Integrated: {name})")
+                format!("Vulkan Compute (Integrated: {})", accel_name("APU"))
             }
             GpuDeviceType::Npu => {
-                let name = info_opt
-                    .map(|i| i.name)
-                    .unwrap_or_else(|| "NPU".to_string());
-                format!("Neural Processing Unit (NPU: {name})")
+                format!("Neural Processing Unit (NPU: {})", accel_name("NPU"))
             }
             GpuDeviceType::Cpu => "SIMD Parallel CPU Kernel (<100MB RAM)".to_string(),
         };
