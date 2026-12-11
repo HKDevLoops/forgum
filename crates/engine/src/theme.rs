@@ -284,9 +284,8 @@ pub fn seasonal_theme_for(month: u32, day: u32) -> Theme {
 /// Resolve the seasonal theme for the local calendar date.
 #[must_use]
 pub fn seasonal_theme() -> Theme {
-    use chrono::Datelike;
-    let now = chrono::Local::now();
-    seasonal_theme_for(now.month(), now.day())
+    let now = jiff::ZonedDateTime::now();
+    seasonal_theme_for(now.month() as u32, now.day() as u32)
 }
 
 #[cfg(test)]
@@ -389,16 +388,16 @@ mod tests {
     fn seasonal_theme_returns_valid_theme() {
         // Date-independent: exercise the injected helper rather than Local::now().
         let theme = seasonal_theme_for(12, 3);
-        assert!(theme.effect.as_deref().map_or(false, |s| !s.is_empty()));
-        assert!(theme.cow.as_deref().map_or(false, |s| !s.is_empty()));
+        assert!(theme.effect.as_deref().is_some_and(|s| !s.is_empty()));
+        assert!(theme.cow.as_deref().is_some_and(|s| !s.is_empty()));
     }
 
     #[test]
     fn seasonal_theme_for_ordinary_winter_date_is_non_empty() {
         // Regression: 12/3 used to fall through to Theme::default() (empty).
         let theme = seasonal_theme_for(12, 3);
-        assert!(theme.effect.as_deref().map_or(false, |s| !s.is_empty()));
-        assert!(theme.cow.as_deref().map_or(false, |s| !s.is_empty()));
+        assert!(theme.effect.as_deref().is_some_and(|s| !s.is_empty()));
+        assert!(theme.cow.as_deref().is_some_and(|s| !s.is_empty()));
     }
 
     #[test]
@@ -409,11 +408,11 @@ mod tests {
             for day in 1_u32..=days_in_month[(month - 1) as usize] {
                 let theme = seasonal_theme_for(month, day);
                 assert!(
-                    theme.effect.as_deref().map_or(false, |s| !s.is_empty()),
+                    theme.effect.as_deref().is_some_and(|s| !s.is_empty()),
                     "empty effect for {month}/{day}"
                 );
                 assert!(
-                    theme.cow.as_deref().map_or(false, |s| !s.is_empty()),
+                    theme.cow.as_deref().is_some_and(|s| !s.is_empty()),
                     "empty cow for {month}/{day}"
                 );
             }

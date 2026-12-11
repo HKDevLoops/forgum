@@ -142,6 +142,11 @@ commit. It will evolve — that's expected; keep the delta small and reviewed.
    orchestrator (Elephant) verifies each finding against source and fixes
    or contests it with evidence. Rounds repeat until two consecutive clean
    rounds (cap 5); settled findings are not re-opened.
+   Local CodeRabbit reviews run via `scripts/review.ps1`
+   (`coderabbit review --agent`, scope `uncommitted` by default). The Kilo
+   Code fallback (`kilocode run`) is only for **bounded** scopes - a
+   full-tree agentic review can run for hours, so never launch it unbounded
+   in the background.
 4. **Board truth**: workers in flight are always visible in IN PROGRESS;
    Blocked is reserved for needs_input / dependency / capability / transient
    with the kind recorded. Parent/child links on every card.

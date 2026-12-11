@@ -76,6 +76,17 @@ pub fn run() -> ExitCode {
     code
 }
 
+/// Resolve the mascot for the fetch subcommand: a root-level `--cow` wins,
+/// the fetch subcommand's own `--cow` is the fallback (root-wins precedence,
+/// consistent with render/think). `args.cow` alone does NOT include the
+/// fetch subcommand's flag, so both sources must be consulted — otherwise
+/// `forgum fetch --cow dragon` silently renders the default mascot. An
+/// explicit empty root value (`forgum --cow= fetch`) stays authoritative so
+/// it reaches the empty-name warning path.
+fn resolve_fetch_cow<'a>(root: Option<&'a str>, sub: Option<&'a str>) -> Option<&'a str> {
+    root.or(sub)
+}
+
 fn run_inner() -> ExitCode {
     std::panic::set_hook(Box::new(|info| {
         let msg = match info.payload().downcast_ref::<&'static str>() {
@@ -1285,12 +1296,14 @@ fn run_inner() -> ExitCode {
         }
 
         // ── fetch ──────────────────────────────────────────────────
-        // Use the *merged* root+subcommand cow (`args.cow`, root wins) so
-        // `forgum --cow= fetch` reaches the empty-name warning path just
-        // like every other subcommand, instead of silently falling back
-        // to the default mascot.
-        Some(cli::Commands::Fetch { live, palette, .. }) => {
-            let cow_ref = args.cow.as_deref();
+        // Root-wins merge of root `--cow` and the fetch subcommand's own
+        // `--cow` (`args.cow` does NOT carry the fetch flag), so
+        // `forgum --cow= fetch` reaches the empty-name warning path while
+        // `forgum fetch --cow dragon` still renders dragon.
+        Some(cli::Commands::Fetch {
+            live, cow, palette, ..
+        }) => {
+            let cow_ref = resolve_fetch_cow(args.cow.as_deref(), cow.as_deref());
             if live {
                 forgum_engine::fetch::run_live_fetch(cow_ref, palette.as_deref())
             } else {
@@ -2072,8 +2085,14 @@ fn run_inner() -> ExitCode {
             if let Some(cli::AiSub::Status) = sub {
                 let hw = forgum_platform::neural::probe_neural_hardware();
                 println!("\x1b[1;36m━━━ Forgum Neural Dialogue Acceleration Status ━━━\x1b[0m");
-                println!("Backend:         {}", hw.backend);
-                println!("Device:          {}", hw.device_name);
+                println!(
+                    "Backend:         {}",
+                    crate::sanitize::terminal_text_single_line(&hw.backend.to_string())
+                );
+                println!(
+                    "Device:          {}",
+                    crate::sanitize::terminal_text_single_line(&hw.device_name)
+                );
                 println!("NPU Detected:    {}", if hw.is_npu { "Yes" } else { "No" });
                 println!("Max Batch:       {} tokens", hw.max_batch_tokens);
                 println!("Speed Est.:      {:.1} tok/s", hw.estimated_tokens_per_sec);
@@ -2170,13 +2189,20 @@ fn run_inner() -> ExitCode {
             cli::PackSub::Verify { path } => {
                 match forgum_engine::pack_importer::verify_pack_path(&path) {
                     Ok(manifest) => {
-                        println!("\x1b[1;32m✓\x1b[0m 6-Stage Security & Integrity Verification PASSED for '{}'", manifest.pack_id);
-                        println!("  Author:     {}", manifest.author);
-                        println!("  Version:    {}", manifest.version);
+                        // E-01: pack metadata is untrusted JSON - sanitize every
+                        // string field before it reaches the terminal.
+                        let pack_id = crate::sanitize::terminal_text_single_line(&manifest.pack_id);
+                        let author = crate::sanitize::terminal_text_single_line(&manifest.author);
+                        let version = crate::sanitize::terminal_text_single_line(&manifest.version);
+                        let signature =
+                            crate::sanitize::terminal_text_single_line(&manifest.dna_signature);
+                        println!("\x1b[1;32m✓\x1b[0m 6-Stage Security & Integrity Verification PASSED for '{pack_id}'");
+                        println!("  Author:     {author}");
+                        println!("  Version:    {version}");
                         println!("  Habitat:    {:?}", manifest.habitat);
                         println!("  Base Anim:  {:?}", manifest.base_anim);
                         println!("  Palette:    {:?}", manifest.palette_hex);
-                        println!("  Signature:  {}", manifest.dna_signature);
+                        println!("  Signature:  {signature}");
                         ExitCode::SUCCESS
                     }
                     Err(e) => {
@@ -2193,11 +2219,13 @@ fn run_inner() -> ExitCode {
                     Ok(dest) => {
                         println!(
                             "\x1b[1;32m✓\x1b[0m Successfully imported mascot pack to {}",
-                            dest.display()
+                            crate::sanitize::terminal_text(&dest.display().to_string())
                         );
                         println!(
                             "  You can now use it via: forgum --cow {}",
-                            path.file_name().and_then(|s| s.to_str()).unwrap_or("name")
+                            crate::sanitize::terminal_text_single_line(
+                                path.file_name().and_then(|s| s.to_str()).unwrap_or("name")
+                            )
                         );
                         ExitCode::SUCCESS
                     }
@@ -2239,7 +2267,10 @@ fn run_inner() -> ExitCode {
                     for p in &packs {
                         println!(
                             "  • \x1b[1;32m{}\x1b[0m v{} by {} ({:?})",
-                            p.pack_id, p.version, p.author, p.habitat
+                            crate::sanitize::terminal_text_single_line(&p.pack_id),
+                            crate::sanitize::terminal_text_single_line(&p.version),
+                            crate::sanitize::terminal_text_single_line(&p.author),
+                            p.habitat
                         );
                     }
                 }
@@ -2409,9 +2440,9 @@ fn handle_status_command(args: &cli::Args) -> ExitCode {
                     "\x1b[1;32mActive\x1b[0m (PID {}, socket: '{}')",
                     st.pid,
                     if st.socket_path.is_empty() {
-                        "foreground"
+                        "foreground".to_string()
                     } else {
-                        &st.socket_path
+                        crate::sanitize::terminal_text_single_line(&st.socket_path)
                     }
                 )
             } else {
@@ -2474,7 +2505,7 @@ fn handle_status_command(args: &cli::Args) -> ExitCode {
     if let Some(notice) = update_notice {
         println!(
             "  • Update Status:    {c_yellow}⚠️  v{} available{c_reset} (Run `forgum update` to upgrade)",
-            notice.latest_version
+            crate::sanitize::terminal_text_single_line(&notice.latest_version)
         );
     } else {
         println!("  • Update Status:    {c_green}✓ Up to date (v{version}){c_reset}");
@@ -3127,7 +3158,7 @@ fn handle_prune_command(yes: bool, dry_run: bool) -> ExitCode {
         println!(
             "  [{}] {} ({}, {})",
             i + 1,
-            inst.path.display(),
+            crate::sanitize::terminal_text(&inst.path.display().to_string()),
             inst.source.name(),
             inst.version
                 .as_deref()
@@ -3140,7 +3171,10 @@ fn handle_prune_command(yes: bool, dry_run: bool) -> ExitCode {
     if dry_run {
         println!("\x1b[36m[Dry-run mode] Would prune the following binaries:\x1b[0m");
         for inst in &inactive {
-            println!("  • Would remove: {}", inst.path.display());
+            println!(
+                "  • Would remove: {}",
+                crate::sanitize::terminal_text(&inst.path.display().to_string())
+            );
         }
         println!("\nRun `forgum prune` (or `forgum prune --yes`) to execute removal.\n");
         return ExitCode::SUCCESS;
@@ -3861,6 +3895,25 @@ pub fn resolve_scene_randomness(
     }
 }
 
+/// A recorded instance is only a takeover/forward target when it is alive,
+/// is not us, and is attached to THIS terminal. Sibling processes spawned
+/// from one parent into separate PTYs (parallel capture harnesses) share a
+/// parent-derived session id but are independent panes: terminating them
+/// produced zero-frame startup exits (kanban t_d6267fa1).
+fn is_actionable_peer(state: &daemon::DaemonState) -> bool {
+    peer_is_actionable(
+        state.pid,
+        state.is_alive(),
+        forgum_platform::process_shares_terminal(state.pid),
+    )
+}
+
+/// Pure decision behind [`is_actionable_peer`]: a peer in another terminal
+/// is never actionable regardless of liveness or pid.
+fn peer_is_actionable(pid: u32, alive: bool, shares_terminal: bool) -> bool {
+    alive && pid != std::process::id() && shares_terminal
+}
+
 fn render_subcommand_with_scene(
     args: cli::Args,
     mut scene: forgum_engine::protocol::SceneConfig,
@@ -4013,7 +4066,7 @@ fn render_subcommand_with_scene(
 
     if state_path.exists() {
         if let Ok(st) = daemon::DaemonState::read(&state_path) {
-            if st.is_alive() && st.pid != std::process::id() {
+            if is_actionable_peer(&st) {
                 active_state = Some(st);
             }
         }
@@ -4023,7 +4076,7 @@ fn render_subcommand_with_scene(
             let generic = rt.join("daemon.json");
             if generic.exists() {
                 if let Ok(st) = daemon::DaemonState::read(&generic) {
-                    if st.is_alive() && st.pid != std::process::id() {
+                    if is_actionable_peer(&st) {
                         active_state = Some(st);
                     }
                 }
@@ -4378,9 +4431,8 @@ fn run_daemon_child(args: cli::Args) -> ExitCode {
             return ExitCode::from(65);
         }
     };
-    if let Some(path) = &args.file {
-        let _ = std::fs::remove_file(path);
-    }
+    // E-04: `--file` is a user-supplied scene file (read with cleanup=false
+    // by protocol_io::read_scene) - it must never be deleted here.
 
     let session_id = forgum_platform::detect_session_id();
     let socket_path = forgum_platform::control_socket_path(&session_id);
@@ -4572,5 +4624,37 @@ mod tests {
         let out = path_text(&p);
         assert_no_singleline_injection(&out);
         assert!(out.contains("/tmp/forgum"));
+    }
+
+    #[test]
+    fn peer_in_another_terminal_is_never_actionable() {
+        // t_d6267fa1: parallel PTY spawns from one parent share a session id;
+        // a peer attached to a DIFFERENT terminal must never be killed or
+        // commandeered by this instance's startup guard.
+        use super::peer_is_actionable;
+        let me = std::process::id();
+        assert!(peer_is_actionable(me + 1, true, true));
+        assert!(!peer_is_actionable(me + 1, true, false)); // other terminal
+        assert!(!peer_is_actionable(me + 1, false, true)); // dead peer
+        assert!(!peer_is_actionable(me, true, true)); // self
+    }
+
+    #[test]
+    fn fetch_cow_resolution_root_wins_with_subcommand_fallback() {
+        // Regression: the fetch arm must consult BOTH the root `--cow`
+        // (via args.cow, merged from root + render/think only) and the
+        // fetch subcommand's own `--cow`. Using args.cow alone silently
+        // dropped `forgum fetch --cow dragon`; using the subcommand alone
+        // dropped `forgum --cow tux fetch`.
+        use super::resolve_fetch_cow;
+        assert_eq!(resolve_fetch_cow(None, None), None);
+        assert_eq!(resolve_fetch_cow(None, Some("dragon")), Some("dragon"));
+        assert_eq!(resolve_fetch_cow(Some("tux"), None), Some("tux"));
+        assert_eq!(resolve_fetch_cow(Some("tux"), Some("dragon")), Some("tux"));
+        // Explicit empty is authoritative on either side (warning path),
+        // never an implicit "fall back to default".
+        assert_eq!(resolve_fetch_cow(Some(""), Some("dragon")), Some(""));
+        assert_eq!(resolve_fetch_cow(None, Some("")), Some(""));
+        assert_eq!(resolve_fetch_cow(Some(""), None), Some(""));
     }
 }

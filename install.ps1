@@ -187,14 +187,52 @@ if ($Uninstall -or $Purge) {
     # If Purge: remove all configuration and data directories
     if ($mode -eq 'purge') {
         Write-Host ">> Purging all configuration, cache, and data directories..." -ForegroundColor Yellow
+        # B-01: destructive purge asks first unless -AssumeYes (interactive only;
+        # headless callers keep working but stay behind the containment guard below).
+        if (-not $AssumeYes -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
+            $confirm = Read-Host "Purge deletes ALL Forgum configuration, data and binaries. Proceed? [y/N]"
+            if ($confirm -notmatch '^[Yy]') {
+                Write-Host "Purge cancelled; nothing was deleted." -ForegroundColor Yellow
+                exit 0
+            }
+        }
         $cfgDir = Join-Path $HOME '.config\forgum'
         if (Test-Path -LiteralPath $cfgDir) {
             Remove-Item -LiteralPath $cfgDir -Recurse -Force -ErrorAction SilentlyContinue
             Write-Host "  [✓] Purged $cfgDir" -ForegroundColor Green
         }
+        # B-01: never recurse into an unvalidated FORGUM_INSTALL_DIR. Mirrors the
+        # N-5/P-8 containment in uninstall.ps1 and the Rust purge guard: refuse
+        # filesystem roots, reparse points, and home roots; require the path to
+        # be explicit or strictly below a known home root.
         if (Test-Path -LiteralPath $installDir) {
-            Remove-Item -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue
-            Write-Host "  [✓] Purged $installDir" -ForegroundColor Green
+            $installResolved = [System.IO.Path]::GetFullPath($installDir)
+            $knownRoots = @($env:USERPROFILE, $HOME, $env:LOCALAPPDATA, $env:APPDATA) | Where-Object { $_ }
+            $installRoot = [System.IO.Path]::GetPathRoot($installResolved)
+            $installTrimmed = $installResolved.TrimEnd('\')
+            $installEqualsHome = $false
+            foreach ($root0 in $knownRoots) {
+                if ([System.IO.Path]::GetFullPath($root0).TrimEnd('\') -eq $installTrimmed) { $installEqualsHome = $true; break }
+            }
+            $installContained = [bool]$env:FORGUM_INSTALL_DIR -and ($installTrimmed -ne $installRoot.TrimEnd('\')) -and (-not $installEqualsHome)
+            if (-not $installContained) {
+                foreach ($root0 in $knownRoots) {
+                    $rootFull = [System.IO.Path]::GetFullPath($root0).TrimEnd('\') + '\'
+                    if (($installResolved + '\').StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase) -and (($installResolved + '\').Length -gt $rootFull.Length)) {
+                        $installContained = $true
+                        break
+                    }
+                }
+            }
+            $item = Get-Item -LiteralPath $installDir -Force
+            $isReparse = [bool]($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+            $isFsRoot = $installTrimmed -eq $installRoot.TrimEnd('\')
+            if (-not $installContained -or $isReparse -or $isFsRoot) {
+                Write-Warning "Refusing to purge unsafe path: $installDir (set FORGUM_INSTALL_DIR explicitly or use a path under your home)."
+            } else {
+                Remove-Item -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue
+                Write-Host "  [✓] Purged $installDir" -ForegroundColor Green
+            }
         }
         $tempForgum = Join-Path $env:TEMP 'Forgum'
         if (Test-Path -LiteralPath $tempForgum) {
@@ -435,33 +473,36 @@ if (-not $localInstalled) {
                 if ((Test-Path -LiteralPath $zipPath) -and (Get-Item -LiteralPath $zipPath).Length -gt 0) {
                     $downloadOk = $true
 
-                    # Cryptographic SHA-256 Checksum Verification
+                    # Cryptographic SHA-256 Checksum Verification (fail closed)
+                    if ($env:FORGUM_INSECURE_SKIP_VERIFY -eq '1') {
+                        Write-Host "  [!] WARNING: checksum verification skipped (FORGUM_INSECURE_SKIP_VERIFY=1)." -ForegroundColor Yellow
+                        break
+                    }
                     Write-Host ">> Verifying cryptographic SHA-256 checksum for $candidateName..." -ForegroundColor Cyan
                     $shaCandidate = "$candidate.sha256"
                     $shaPath = Join-Path $tmp 'archive.sha256'
                     try {
                         Invoke-WebRequest -Uri $shaCandidate -OutFile $shaPath -UseBasicParsing -Headers @{ 'User-Agent' = 'forgum-install' } -TimeoutSec 8 -ErrorAction Stop
-                        if (Test-Path -LiteralPath $shaPath) {
-                            $shaRaw = (Get-Content -LiteralPath $shaPath -Raw).Trim()
-                            $expectedSha = ($shaRaw -split '\s+')[0].Trim().ToLower()
-                            $actualSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLower()
-
-                            if ($expectedSha -and $actualSha) {
-                                if ($actualSha -ne $expectedSha) {
-                                    Write-Host ">> SECURITY ERROR: SHA-256 checksum mismatch for $candidateName!" -ForegroundColor Red
-                                    Write-Host "   Expected: $expectedSha"
-                                    Write-Host "   Computed: $actualSha"
-                                    Write-Host ">> Aborting installation of unverified archive to protect system integrity." -ForegroundColor Red
-                                    $downloadOk = $false
-                                    continue
-                                } else {
-                                    Write-Host "  [✓] Cryptographic SHA-256 checksum verified: $($actualSha.Substring(0,16))..." -ForegroundColor Green
-                                }
-                            }
-                        }
                     } catch {
-                        Write-Host "  [-] Notice: Remote .sha256 checksum file not found on upstream release server." -ForegroundColor DarkGray
+                        Write-Host ">> SECURITY ERROR: no .sha256 sidecar available for $candidateName." -ForegroundColor Red
+                        Write-Host ">> Refusing to install an unverified archive. Re-run with FORGUM_INSECURE_SKIP_VERIFY=1 to override." -ForegroundColor Red
+                        exit 1
                     }
+                    $shaRaw = (Get-Content -LiteralPath $shaPath -Raw).Trim()
+                    $expectedSha = ($shaRaw -split '\s+')[0].Trim().ToLower()
+                    $actualSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLower()
+                    if (-not $expectedSha -or -not $actualSha) {
+                        Write-Host ">> SECURITY ERROR: empty checksum; refusing to install." -ForegroundColor Red
+                        exit 1
+                    }
+                    if ($actualSha -ne $expectedSha) {
+                        Write-Host ">> SECURITY ERROR: SHA-256 checksum mismatch for $candidateName!" -ForegroundColor Red
+                        Write-Host "   Expected: $expectedSha"
+                        Write-Host "   Computed: $actualSha"
+                        Write-Host ">> Aborting installation of unverified archive to protect system integrity." -ForegroundColor Red
+                        exit 1
+                    }
+                    Write-Host "  [✓] Cryptographic SHA-256 checksum verified: $($actualSha.Substring(0,16))..." -ForegroundColor Green
                     break
                 }
             } catch {}
@@ -527,16 +568,22 @@ if (-not $localInstalled) {
 }
 
 # --- add to User PATH (idempotent) & activate in current session ------------
-$userPath = [Environment]::GetEnvironmentVariable('PATH', 'User') -split ';' | Where-Object { $_ }
-if ($installDir -notin $userPath) {
-    $userPath = @($installDir) + $userPath
-    [Environment]::SetEnvironmentVariable('PATH', ($userPath -join ';'), 'User')
-    Write-Host ">> Prepended $installDir to User PATH" -ForegroundColor Green
+# I-07: ';' or quotes in the install dir would inject additional PATH
+# entries - refuse to persist or activate such a value.
+if ($installDir -match '[;"]') {
+    Write-Warning "FORGUM_INSTALL_DIR contains ';' or a quote; skipping PATH integration: $installDir"
 } else {
-    Write-Host ">> $installDir already on User PATH"
-}
-if ($installDir -notin ($env:PATH -split ';')) {
-    $env:PATH = "$installDir;$env:PATH"
+    $userPath = [Environment]::GetEnvironmentVariable('PATH', 'User') -split ';' | Where-Object { $_ }
+    if ($installDir -notin $userPath) {
+        $userPath = @($installDir) + $userPath
+        [Environment]::SetEnvironmentVariable('PATH', ($userPath -join ';'), 'User')
+        Write-Host ">> Prepended $installDir to User PATH" -ForegroundColor Green
+    } else {
+        Write-Host ">> $installDir already on User PATH"
+    }
+    if ($installDir -notin ($env:PATH -split ';')) {
+        $env:PATH = "$installDir;$env:PATH"
+    }
 }
 
 # --- record initial receipt if channel is specified -------------------------
@@ -547,16 +594,17 @@ try {
     }
     $receiptPath = Join-Path $receiptDir 'install_receipt.json'
     $epochSeconds = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-    $receiptContent = @"
-{
-  "installer_source": "standalone",
-  "channel": "$Channel",
-  "version": "$Version",
-  "bin_path": "$($binPath -replace '\\', '\\')",
-  "installed_at": $epochSeconds,
-  "auto_update": true
-}
-"@
+    # I-01: serialize with ConvertTo-Json - never interpolate values into
+    # hand-written JSON (a quote in channel/version/bin_path breaks it).
+    $receiptObject = [ordered]@{
+        installer_source = 'standalone'
+        channel          = $Channel
+        version          = $Version
+        bin_path         = $binPath
+        installed_at     = $epochSeconds
+        auto_update      = $true
+    }
+    $receiptContent = $receiptObject | ConvertTo-Json
     Set-Content -LiteralPath $receiptPath -Value $receiptContent -Encoding UTF8 -Force
 } catch {}
 

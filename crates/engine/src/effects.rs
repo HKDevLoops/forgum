@@ -4393,8 +4393,10 @@ mod tests {
     #[test]
     fn effective_effect_name_resolves_animation_fields() {
         // Config-file animation_type wins over the default effect.
-        let mut cfg = crate::protocol::SceneConfig::default();
-        cfg.animation_type = Some("breathe".into());
+        let mut cfg = crate::protocol::SceneConfig {
+            animation_type: Some("breathe".into()),
+            ..Default::default()
+        };
         assert_eq!(effective_effect_name(&cfg), "breathe");
 
         // animation = "static" overrides everything (motion disabled).
@@ -4402,13 +4404,17 @@ mod tests {
         assert_eq!(effective_effect_name(&cfg), "static");
 
         // animation = "dynamic" rescues a static effect to the DNA default.
-        let mut cfg = crate::protocol::SceneConfig::default();
-        cfg.animation = Some("dynamic".into());
+        let mut cfg = crate::protocol::SceneConfig {
+            animation: Some("dynamic".into()),
+            ..Default::default()
+        };
         cfg.effect = "static".into();
         assert_eq!(effective_effect_name(&cfg), "default");
 
-        let mut cfg = crate::protocol::SceneConfig::default();
-        cfg.effect = "walk".into();
+        let mut cfg = crate::protocol::SceneConfig {
+            effect: "walk".into(),
+            ..Default::default()
+        };
         assert_eq!(effective_effect_name(&cfg), "walk");
 
         // "animal_natural" animation_type falls through to effect.
@@ -4418,9 +4424,11 @@ mod tests {
 
         // C-1: an explicit effect wins over animation_type
         // (`--effect walk --animation-type breathe` must stay "walk").
-        let mut cfg = crate::protocol::SceneConfig::default();
-        cfg.effect = "walk".into();
-        cfg.animation_type = Some("breathe".into());
+        let cfg = crate::protocol::SceneConfig {
+            effect: "walk".into(),
+            animation_type: Some("breathe".into()),
+            ..Default::default()
+        };
         assert_eq!(effective_effect_name(&cfg), "walk");
     }
 
@@ -4716,7 +4724,7 @@ mod tests {
         // Only the eight authentic stage strokes are permitted during articulation
         // (see articulated_leg_glyph: strike/land/stance/pushoff/lift/swing/reach).
         let is_leg = |c: &char| matches!(c, '|' | '/' | '\\' | ')' | '(' | '!' | '_' | '>' | '<');
-        let has_leg_chars = |v: &[char]| v.iter().any(|c| is_leg(c));
+        let has_leg_chars = |v: &[char]| v.iter().any(&is_leg);
         assert!(
             has_leg_chars(&legs_a),
             "walk t=0.25 must have authentic leg chars: {legs_a:?}"

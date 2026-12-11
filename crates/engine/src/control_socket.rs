@@ -141,7 +141,15 @@ pub fn parse_cmd(line: &str) -> ControlCmd {
             "RESUME" => ControlCmd::Resume,
             "EFFECT" => ControlCmd::Effect(req.arg.unwrap_or_default()),
             "SPEED" => {
-                let v = req.arg.and_then(|s| s.parse::<f32>().ok()).unwrap_or(1.0);
+                // E-05: clamp at the IPC boundary - the multiplier drives the
+                // fixed-timestep and particle spawn loops, so an unbounded value
+                // is a CPU/memory DoS. Non-finite values fall back to 1.0.
+                let v = req
+                    .arg
+                    .and_then(|s| s.parse::<f32>().ok())
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(1.0)
+                    .clamp(0.05, 8.0);
                 ControlCmd::Speed(v)
             }
             "COW" => ControlCmd::Cow(req.arg.unwrap_or_default()),
@@ -209,7 +217,9 @@ impl ControlServer {
         socket_path: PathBuf,
         state: EngineStateHandle,
     ) -> Result<(Self, crossbeam_channel::Receiver<ControlCmd>), Box<dyn std::error::Error>> {
-        let (tx, rx) = crossbeam_channel::unbounded();
+        // Bounded queue (E-12): backpressure instead of unbounded memory
+        // growth when a local client floods the socket.
+        let (tx, rx) = crossbeam_channel::bounded(64);
         let socket = forgum_platform::DaemonSocket::bind(&socket_path)?;
 
         let thread = thread::spawn(move || {

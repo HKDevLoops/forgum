@@ -48,6 +48,25 @@ function Get-ForgumDaemonStatePath {
         }
     }
 
+    # W-08: never trust a pre-created runtime dir - refuse symlinks, and on
+    # Unix refuse directories we do not own (a planted daemon.json could
+    # name any PID and the stop helper would kill it).
+    if (Test-Path -LiteralPath $base) {
+        $item = Get-Item -LiteralPath $base -Force
+        $isReparse = [bool]($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+        $ownedByMe = $true
+        if ($env:OS -ne 'Windows_NT') {
+            try {
+                $dirUid = (& stat -c %u $base 2>$null)
+                $myUid = (& id -u 2>$null)
+                $ownedByMe = [bool]($dirUid -and $myUid -and ($dirUid -eq $myUid))
+            } catch { $ownedByMe = $false }
+        }
+        if ($isReparse -or -not $ownedByMe) {
+            $base = Join-Path (Join-Path (Join-Path $home '.config') 'forgum') 'runtime'
+        }
+    }
+
     if (-not (Test-Path -LiteralPath $base)) {
         New-Item -ItemType Directory -Path $base -Force | Out-Null
     }

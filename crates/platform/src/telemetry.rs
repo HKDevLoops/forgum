@@ -242,6 +242,13 @@ pub fn resolve_telemetry_url(metric: Metric) -> String {
 fn dispatch_counter_hit(metric: Metric) {
     record_local_stat(metric);
 
+    // Single consent boundary: the documented opt-out must cover every
+    // network counter, even when a caller forgets to check (W-02).
+    // Local stats above remain available for `forgum status`.
+    if !is_telemetry_allowed() {
+        return;
+    }
+
     let url = resolve_telemetry_url(metric);
 
     std::thread::Builder::new()

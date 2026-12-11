@@ -656,16 +656,24 @@ impl Renderer for SyncAnsiRenderer {
         // best-effort END so downstream output isn't swallowed.
         self.inner
             .render_damage(&mut self.buf, cells, cols, damage)
-            .map_err(|e| {
+            .inspect_err(|_| {
                 let _ = out.write_all(self.end_sync().as_bytes());
                 let _ = out.flush();
-                e
             })?;
         self.buf.extend_from_slice(self.end_sync().as_bytes());
         // A partial write can leave the terminal with BEGIN but no END;
         // closing the pair keeps the terminal usable either way.
         match out.write_all(&self.buf) {
-            Ok(()) => out.flush(),
+            Ok(()) => match out.flush() {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    // A failed flush may have delivered only a prefix of
+                    // `buf` (BEGIN without END); close the pair best-effort.
+                    let _ = out.write_all(self.end_sync().as_bytes());
+                    let _ = out.flush();
+                    Err(e)
+                }
+            },
             Err(e) => {
                 let _ = out.write_all(self.end_sync().as_bytes());
                 let _ = out.flush();
@@ -1312,8 +1320,8 @@ mod tests {
         let (cols, rows) = (4usize, 4usize);
         let mut cells = vec![FbCell::default(); cols * rows];
         // Row 0/1 column 0: two stacked colored cells -> halfblock '▀' with fg+bg.
-        cells[0 * cols + 0] = FbCell::new('A', Color::rgb(255, 0, 0));
-        cells[1 * cols + 0] = FbCell::new('B', Color::rgb(0, 0, 255));
+        cells[0] = FbCell::new('A', Color::rgb(255, 0, 0));
+        cells[cols] = FbCell::new('B', Color::rgb(0, 0, 255));
         // Row 2 column 1: only a lower-half cell -> '▄'.
         cells[3 * cols + 1] = FbCell::new('C', Color::rgb(0, 255, 0));
         // 2x4 braille block at cols 2..4, rows 0..4: all active -> mask 0xFF.
@@ -1756,5 +1764,57 @@ mod tests {
         assert!(s.contains('Q'), "glyph present after resize: {s}");
         assert_eq!(s.matches("\x1b[?2026h").count(), 1);
         assert_eq!(s.matches("\x1b[?2026l").count(), 1);
+    }
+}
+
+#[cfg(test)]
+mod sync_ansi_flush_tests {
+    use super::*;
+    use crate::framebuffer::{Cell as FbCell, Color, FrameBuffer};
+
+    /// Writer whose write_all succeeds but flush always fails, to prove the
+    /// SyncAnsiRenderer closes the DEC2026 pair on the flush path too.
+    struct FlushFailWriter {
+        writes: Vec<Vec<u8>>,
+        flush_calls: usize,
+    }
+
+    impl std::io::Write for FlushFailWriter {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            Ok(data.len())
+        }
+        fn write_all(&mut self, data: &[u8]) -> std::io::Result<()> {
+            self.writes.push(data.to_vec());
+            Ok(())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.flush_calls += 1;
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "injected flush failure",
+            ))
+        }
+    }
+
+    #[test]
+    fn sync_ansi_renderer_flush_failure_still_closes_sync_block() {
+        let mut fb = FrameBuffer::new(10, 5);
+        let _ = fb.set(1, 1, FbCell::new('Q', Color::WHITE));
+        let mut out = FlushFailWriter {
+            writes: Vec::new(),
+            flush_calls: 0,
+        };
+        let mut renderer = SyncAnsiRenderer::default();
+        let damage = vec![(1usize, 1usize)];
+        let res = renderer.render_damage(&mut out, &fb.back, fb.cols(), &damage);
+        assert!(res.is_err(), "flush failure must surface as Err");
+        assert_eq!(
+            out.writes.len(),
+            2,
+            "frame write + best-effort END: {} writes",
+            out.writes.len()
+        );
+        assert_eq!(out.writes[1], b"\x1b[?2026l");
+        assert!(out.flush_calls >= 2, "flush retried after failure");
     }
 }

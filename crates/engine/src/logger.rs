@@ -11,7 +11,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::sync::Mutex;
 
-use chrono::Local;
+use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
 
 /// Log severity level.
@@ -164,9 +164,18 @@ pub fn log_diagnostic(
         return;
     }
 
-    let now = Local::now();
-    let timestamp_human = now.format("%Y-%m-%d %H:%M:%S%.3f").to_string();
-    let timestamp_iso = now.to_rfc3339();
+    let now = ZonedDateTime::now();
+    let timestamp_human = format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
+        now.year(),
+        now.month(),
+        now.day(),
+        now.hour(),
+        now.minute(),
+        now.second(),
+        now.subsec_nanosecond() / 1_000_000
+    );
+    let timestamp_iso = now.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string();
 
     // C-3/S-1: sanitize at the write boundary too — the text log is a
     // single-line-per-entry sink re-emitted to terminals, so caller text

@@ -133,7 +133,7 @@ fn has_forbidden_terminal_escapes(raw: &str) -> bool {
         } else {
             let code = ch as u32;
             if (0x80..=0x9F).contains(&code)
-                || (code < 0x20 && ch != '\n' && ch != '\r' && ch != '\t')
+                || (code < 0x20 && ch != '\n' && ch != '\t')
                 || ch == '\x7F'
             {
                 return true;

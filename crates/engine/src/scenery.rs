@@ -323,8 +323,7 @@ impl TimeOfDay {
     pub fn resolve(&self) -> Self {
         match self {
             Self::Auto => {
-                use chrono::Timelike;
-                let hour = chrono::Local::now().hour();
+                let hour = jiff::ZonedDateTime::now().hour();
                 match hour {
                     5..=8 => Self::Dawn,
                     9..=17 => Self::Day,
@@ -416,8 +415,7 @@ impl Season {
     pub fn resolve(&self) -> Self {
         match self {
             Self::Auto => {
-                use chrono::Datelike;
-                let month = chrono::Local::now().month();
+                let month = jiff::ZonedDateTime::now().month();
                 match month {
                     3..=5 => Self::Spring,
                     6..=8 => Self::Summer,

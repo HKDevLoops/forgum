@@ -437,16 +437,23 @@ pub fn expand_cow_with_landmarks(
                 "${eyes}",
                 "$eyes",
             ] {
-                while let Some(pos) = line.find(pat) {
+                let mut search_from = 0usize;
+                while let Some(rel) = line[search_from.min(line.len())..].find(pat) {
+                    let pos = search_from + rel;
                     let col = pos;
                     line.replace_range(pos..pos + pat.len(), &clean_eyes);
                     for (c_offset, _) in clean_eyes.chars().enumerate() {
                         landmarks.push((row, col + c_offset));
                     }
+                    // Advance past the inserted text: re-scanning from the
+                    // match start would loop forever when the eyes value
+                    // itself contains the placeholder (CWE-835, E-06).
+                    search_from = pos + clean_eyes.len();
                 }
             }
 
             // 4. Expand singular $eye placeholders (alternating left/right eye)
+            let mut search_from = 0usize;
             loop {
                 let eye_patterns = [
                     r"\\$eye",
@@ -458,7 +465,8 @@ pub fn expand_cow_with_landmarks(
                 ];
                 let mut earliest: Option<(usize, &'static str)> = None;
                 for pat in eye_patterns {
-                    if let Some(pos) = line.find(pat) {
+                    if let Some(rel) = line[search_from.min(line.len())..].find(pat) {
+                        let pos = search_from + rel;
                         match earliest {
                             None => earliest = Some((pos, pat)),
                             Some((best_pos, _)) if pos < best_pos => earliest = Some((pos, pat)),
@@ -481,6 +489,8 @@ pub fn expand_cow_with_landmarks(
                 for (c_offset, _) in glyph.chars().enumerate() {
                     landmarks.push((row, pos + c_offset));
                 }
+                // Monotonic progress (E-06): never re-scan inserted text.
+                search_from = pos + glyph.len();
             }
         }
 
@@ -1633,6 +1643,15 @@ mod tests {
             "\\\\",
         );
         assert_no_terminal_injection(&out);
+    }
+
+    #[test]
+    fn self_referential_eyes_placeholder_terminates() {
+        // E-06: an eyes value containing the placeholder itself must not
+        // loop forever (previously hung bunny/corgi renders).
+        let (out, _landmarks) =
+            expand_cow_with_landmarks("($eyes) ($eye) ($eyes)", "$eyes", "$eye", "");
+        assert!(!out.is_empty(), "expansion must terminate with output");
     }
 
     // ── expand_cow ────────────────────────────────────────────────

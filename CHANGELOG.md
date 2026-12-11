@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - DEC-2026 presenter + FramePacer (feature-gated): Dec2026Presenter in renderer.rs and LiquidFrameGovernor (=FramePacer) in engine_core.rs wired through feature gates for DEC Mode 2026 synchronized updates and hybrid frame pacing.
 - Shell startup guards: per-shell precmd/startup safety skips (NO_COLOR, CI, reduced motion, non-TTY detection) baked into generated hooks across all 15 shells; init.rs generates __FORGUM_SKIP/-$__ForgumSkip gates that suppress auto-render on init|install|setup|wizard|installer|uninstall|remove|deorbit|uninstaller|update|upgrade|tui|menu|ui|studio|logs|log|view-logs|show-logs|diagnose|triage|bugradar|checkhealth|health|doctor|completions|list|options|ls|show|config|status|status-line|fortune|control|remote|profile|render|think|clean|preset|herd|theme|demo|showcase|say|timer|battle|arena|rps-battle|rps|image|tmux|zellij|wezterm|screen|sweep|stop|kill|halt|reset|unreserve|clear-margins|clear_margins|help subcommands only.
 
+### Security
+- Dependencies: `serde_json` bumped to 1.0.157 (RUSTSEC-2026-0649/0650/0659); unmaintained `chrono` replaced with `jiff` 1.1.1 (RUSTSEC-2026-0543).
+- Installer hardening: purge containment guard with confirmation, rc-file quoting, fail-closed SHA-256 verification, JSON-safe receipts, and PATH validation.
+- Supply chain: GitHub Actions pinned to commit SHAs, container images pinned by digest, least-privilege workflow permissions, and deprecated `serde_yaml` replaced with `serde_yaml_ng`.
+- Platform/engine hardening: fail-closed IPC peer verification, bounded Windows IPC reads, exact process identity matching, telemetry consent boundary, AppleScript/`cmd` escaping, UTF-8-safe hex parsing, pack metadata sanitization, daemon state cleanup traversal guard, user `--file` never deleted, clamped IPC speed, self-referential eye placeholder loop fix, and bounded control queue.
+
 ---
 
 ## [0.0.15-beta] - 2026-10-31

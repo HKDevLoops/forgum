@@ -65,6 +65,13 @@ function Stop-ForgumDaemon {
         return
     }
 
+    # W-08: only ever stop a process that actually looks like forgum.
+    if ($proc.ProcessName -notmatch '^forgum') {
+        Write-Warning "Refusing to stop PID $($daemon.pid): process '$($proc.ProcessName)' is not forgum"
+        Remove-Item -LiteralPath $daemonPath -Force -ErrorAction SilentlyContinue
+        return
+    }
+
     # Stop the process.
     try {
         Stop-Process -Id $daemon.pid -Force -ErrorAction Stop

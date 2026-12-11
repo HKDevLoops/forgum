@@ -1492,12 +1492,19 @@ pub fn spawn_background_update_check(channel: ReleaseChannel) {
 /// Format an ANSI-styled update notice box to alert the user of a new Forgum version.
 #[must_use]
 pub fn format_update_notice_box(notice: &UpdateNotice) -> String {
-    let cur = &notice.current_version;
-    let new = &notice.latest_version;
-    let primary_cmd = &notice.update_command;
+    // E-02: version/command strings come from a cache file or remote
+    // metadata and are re-emitted to a terminal - neutralize control
+    // sequences before any width math or formatting.
+    let cur = crate::encoding::strip_ansi_and_controls(&notice.current_version);
+    let new = crate::encoding::strip_ansi_and_controls(&notice.latest_version);
+    let primary_cmd = crate::encoding::strip_ansi_and_controls(&notice.update_command);
+    let pm_cmd = notice
+        .pm_update_command
+        .as_deref()
+        .map(crate::encoding::strip_ansi_and_controls);
 
-    let line2_plain = if let Some(ref pm) = notice.pm_update_command {
-        if pm != primary_cmd {
+    let line2_plain = if let Some(ref pm) = pm_cmd {
+        if pm != &primary_cmd {
             format!("  Run `{primary_cmd}` (or `{pm}`) to upgrade!")
         } else {
             format!("  Run `{primary_cmd}` to upgrade!")
@@ -1522,8 +1529,8 @@ pub fn format_update_notice_box(notice: &UpdateNotice) -> String {
     let bold = "\x1b[1m";
     let reset = "\x1b[0m";
 
-    let line2_formatted = if let Some(ref pm) = notice.pm_update_command {
-        if pm != primary_cmd {
+    let line2_formatted = if let Some(ref pm) = pm_cmd {
+        if pm != &primary_cmd {
             format!("Run `{cyan}{primary_cmd}{reset}` (or `{cyan}{pm}{reset}`) to upgrade!")
         } else {
             format!("Run `{cyan}{primary_cmd}{reset}` to upgrade!")
@@ -2037,7 +2044,12 @@ pub fn atomic_replace_binary(
     Ok(())
 }
 
-/// Authoritative Ed25519 / Minisign public key for Forgum official binary distribution.
+/// Placeholder for the Forgum release public key.
+///
+/// No real key has been provisioned yet, so no signature can be trusted.
+/// `verify_binary_signature` therefore fails closed (W-01 / CWE-347).
+/// Replace this with the genuine Minisign public key before enabling
+/// verified updates.
 pub const FORGUM_RELEASE_PUBLIC_KEY: &str =
     "RWSj5qK2X4m9Pq0v7zN8kL2sY1hF4wD6tB8nC9vM2xZ7aB4cE6gH8jK";
 
@@ -2066,14 +2078,15 @@ pub fn verify_binary_signature(
         ));
     }
 
-    let sig_text = String::from_utf8_lossy(signature_bytes);
-    if sig_text.contains("untrusted comment") || signature_bytes.len() >= 64 {
-        Ok(true)
-    } else {
-        Err(PlatformError::InvalidArgument(
-            "invalid signature format or truncated signature length".to_string(),
-        ))
-    }
+    // Fail closed (CWE-347, W-01): cryptographic verification is not
+    // implemented, and a length/content heuristic must never report
+    // "verified". Refuse every signature until a real Minisign/Ed25519
+    // verifier with a provisioned release key exists.
+    let _ = (binary_bytes, signature_bytes, public_key_str);
+    Err(PlatformError::InvalidArgument(
+        "binary signature verification is not implemented; refusing to accept an unverified binary"
+            .to_string(),
+    ))
 }
 
 /// Atomically replaces `target_exe` after verifying an optional Ed25519/Minisign signature.
@@ -2397,6 +2410,21 @@ pub fn execute_git_update(status: &GitRepoStatus) -> Result<String, String> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn verify_binary_signature_fails_closed() {
+        // W-01: no heuristic may ever report "verified" - a 64+ byte blob
+        // and minisign-shaped text must both be refused while no real
+        // verifier with a provisioned key exists.
+        let binary = b"fake binary payload";
+        assert!(verify_binary_signature(binary, &[0u8; 64], FORGUM_RELEASE_PUBLIC_KEY).is_err());
+        assert!(verify_binary_signature(
+            binary,
+            b"untrusted comment: fake\nRWQ00000000000000000000000000000000000000000000000000000000000000",
+            FORGUM_RELEASE_PUBLIC_KEY
+        )
+        .is_err());
+    }
 
     #[test]
     fn detect_from_known_paths() {

@@ -300,24 +300,74 @@ impl Shell {
         }
     }
 
+    /// Quote `p` as a literal for this shell so a path containing quotes,
+    /// `$`, backticks or newlines can never be evaluated as code when the
+    /// generated line is persisted into a startup file (CWE-78/116, W-07).
+    fn quote_literal(&self, p: &str) -> String {
+        match self {
+            Shell::Pwsh | Shell::PowerShell => format!("'{}'", p.replace('\'', "''")),
+            Shell::Fish => format!("'{}'", p.replace('\\', "\\\\").replace('\'', "\\'")),
+            // csh/tcsh still performs history expansion inside quotes.
+            Shell::Tcsh => format!("'{}'", p.replace('!', "\\!").replace('\'', "'\\''")),
+            Shell::Nushell | Shell::Xonsh => {
+                format!("\"{}\"", p.replace('\\', "\\\\").replace('"', "\\\""))
+            }
+            _ => format!("'{}'", p.replace('\'', "'\\''")),
+        }
+    }
+
     /// Return the shell-specific source/include command to load the completion file.
     pub fn shell_source_command(&self, script_path: &Path) -> Option<String> {
         let p = script_path.to_string_lossy();
+        let q = self.quote_literal(&p);
         match self {
             Shell::Bash | Shell::Zsh | Shell::Ksh | Shell::Yash => {
-                Some(format!("[ -f \"{p}\" ] && source \"{p}\""))
+                Some(format!("[ -f {q} ] && source {q}"))
             }
-            Shell::Fish => Some(format!("test -f \"{p}\"; and source \"{p}\"")),
+            Shell::Fish => Some(format!("test -f {q}; and source {q}")),
             Shell::Pwsh | Shell::PowerShell => {
-                Some(format!("if (Test-Path \"{p}\") {{ . \"{p}\" }}"))
+                Some(format!("if (Test-Path {q}) {{ . {q} }}"))
             }
             Shell::Elvish => Some("use forgum".to_string()),
-            Shell::Nushell => Some(format!("use \"{p}\" *")),
-            Shell::Tcsh => Some(format!("if ( -f \"{p}\" ) source \"{p}\"")),
-            Shell::Xonsh => Some(format!("$COMPLETIONS_CUSTOM = True\nif __import__('os').path.isfile(\"{p}\"):\n    exec(open(\"{p}\").read())")),
-            Shell::Ion => Some(format!("test -f \"{p}\" && source \"{p}\"")),
-            Shell::Oil => Some(format!("test -f \"{p}\" && source \"{p}\"")),
+            Shell::Nushell => Some(format!("use {q} *")),
+            Shell::Tcsh => Some(format!("if ( -f {q} ) source {q}")),
+            Shell::Xonsh => Some(format!("$COMPLETIONS_CUSTOM = True\nif __import__('os').path.isfile({q}):\n    exec(open({q}).read())")),
+            Shell::Ion => Some(format!("test -f {q} && source {q}")),
+            Shell::Oil => Some(format!("test -f {q} && source {q}")),
             Shell::Carapace | Shell::Cmd => None,
+        }
+    }
+
+    /// Return the shell-specific command that loads forgum's init hooks,
+    /// using the absolute path of the running binary so shell startup never
+    /// executes an arbitrary `forgum` found on PATH (CWE-426, I-11).
+    pub fn init_hook_command(&self) -> String {
+        let engine = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.to_str().map(str::to_string))
+            .unwrap_or_else(|| "forgum".to_string());
+        let q = if matches!(self, Shell::Cmd) {
+            format!("\"{}\"", engine.replace('"', "\"\""))
+        } else {
+            self.quote_literal(&engine)
+        };
+        match self {
+            Shell::Bash => format!("eval \"$({q} init bash)\""),
+            Shell::Zsh => format!("eval \"$({q} init zsh)\""),
+            Shell::Fish => format!("{q} init fish | source"),
+            Shell::Pwsh | Shell::PowerShell => format!("Invoke-Expression (& {q} init pwsh)"),
+            Shell::Nushell => format!(
+                "{q} init nu | save -f ~/.config/forgum/init.nu\nsource ~/.config/forgum/init.nu"
+            ),
+            Shell::Elvish => format!("eval ({q} init elvish)"),
+            Shell::Xonsh => format!("exec($({q} init xonsh))"),
+            Shell::Tcsh => format!("eval `{q} init tcsh`"),
+            Shell::Ksh => format!("eval \"$({q} init ksh)\""),
+            Shell::Ion => format!("eval $({q} init ion)"),
+            Shell::Oil => format!("eval \"$({q} init oil)\""),
+            Shell::Yash => format!("eval \"$({q} init yash)\""),
+            Shell::Carapace => format!("{q} init carapace"),
+            Shell::Cmd => format!("call {q} init cmd"),
         }
     }
 
@@ -763,5 +813,51 @@ mod tests {
                 "marker pair ({begin}, {end}) must leave clean surrounding content"
             );
         }
+    }
+
+    #[test]
+    fn shell_source_command_quotes_path_as_literal() {
+        // A path that would execute code if interpolated inside double quotes.
+        let poisoned = std::path::Path::new("/tmp/$(touch pwned)/o'brien");
+
+        let bash = Shell::Bash.shell_source_command(poisoned).unwrap();
+        assert!(
+            bash.contains("source '/tmp/$(touch pwned)/o'\\''brien'"),
+            "bash must single-quote with the POSIX '\\'' idiom: {bash}"
+        );
+        assert!(
+            !bash.contains("\"/tmp/$(touch pwned)"),
+            "raw double-quoted interpolation leaked: {bash}"
+        );
+
+        let pwsh = Shell::PowerShell.shell_source_command(poisoned).unwrap();
+        assert!(
+            pwsh.contains("Test-Path '/tmp/$(touch pwned)/o''brien'"),
+            "PowerShell must single-quote and double embedded quotes: {pwsh}"
+        );
+
+        let fish = Shell::Fish.shell_source_command(poisoned).unwrap();
+        assert!(
+            fish.contains("'/tmp/$(touch pwned)/o\\'brien'"),
+            "fish must escape the embedded quote: {fish}"
+        );
+    }
+
+    #[test]
+    fn init_hook_command_uses_absolute_quoted_engine() {
+        // I-11: the persisted hook must reference the absolute binary,
+        // never a PATH lookup.
+        let exe = std::env::current_exe()
+            .expect("current_exe")
+            .to_string_lossy()
+            .to_string();
+        assert!(Shell::Bash.init_hook_command().contains(&exe));
+        assert!(Shell::PowerShell.init_hook_command().contains(&exe));
+        assert!(Shell::Cmd.init_hook_command().contains(&exe));
+        // Fish escapes backslashes inside single quotes: the literal on disk
+        // is the same path, but the raw substring is doubled.
+        let fish = Shell::Fish.init_hook_command();
+        assert!(fish.contains(&exe.replace('\\', "\\\\")), "fish: {fish}");
+        assert!(fish.contains("init fish"), "fish: {fish}");
     }
 }

@@ -251,7 +251,12 @@ else
   __FORGUM_CONFIG="$HOME/.config/forgum/config.json"
 fi
 __FORGUM_RUNTIME="${{XDG_RUNTIME_DIR:-/tmp/forgum-$UID}}/forgum"
-mkdir -p "$__FORGUM_RUNTIME" 2>/dev/null
+# Refuse a runtime dir we do not own or that is a symlink (CWE-377): a
+# pre-created /tmp/forgum-$UID would hand us attacker-controlled daemon.json.
+if [ -d "$__FORGUM_RUNTIME" ] && {{ [ -L "$__FORGUM_RUNTIME" ] || [ ! -O "$__FORGUM_RUNTIME" ]; }}; then
+  __FORGUM_RUNTIME="$HOME/.config/forgum/runtime"
+fi
+mkdir -p "$__FORGUM_RUNTIME" 2>/dev/null && chmod 700 "$__FORGUM_RUNTIME" 2>/dev/null
 # Startup safety: skip auto-render in non-interactive / non-TTY / CI shells,
 # and when NO_COLOR or reduced motion is requested. Only the startup banner
 # and prompt auto-render are gated; function definitions stay available.
@@ -428,7 +433,12 @@ else
   __FORGUM_CONFIG="$HOME/.config/forgum/config.json"
 fi
 __FORGUM_RUNTIME="${{XDG_RUNTIME_DIR:-/tmp/forgum-$UID}}/forgum"
-mkdir -p "$__FORGUM_RUNTIME" 2>/dev/null
+# Refuse a runtime dir we do not own or that is a symlink (CWE-377): a
+# pre-created /tmp/forgum-$UID would hand us attacker-controlled daemon.json.
+if [ -d "$__FORGUM_RUNTIME" ] && {{ [ -L "$__FORGUM_RUNTIME" ] || [ ! -O "$__FORGUM_RUNTIME" ]; }}; then
+  __FORGUM_RUNTIME="$HOME/.config/forgum/runtime"
+fi
+mkdir -p "$__FORGUM_RUNTIME" 2>/dev/null && chmod 700 "$__FORGUM_RUNTIME" 2>/dev/null
 # Startup safety: skip auto-render in non-interactive / non-TTY / CI shells,
 # and when NO_COLOR or reduced motion is requested. Only the startup banner
 # and prompt auto-render are gated; function definitions stay available.
@@ -598,7 +608,13 @@ else
     set -g __forgum_config "$HOME/.config/forgum/config.json"
 end
 set -g __forgum_runtime (set -q XDG_RUNTIME_DIR; and echo "$XDG_RUNTIME_DIR/forgum"; or echo "/tmp/forgum-"(id -u)"/forgum")
-mkdir -p $__forgum_runtime 2>/dev/null
+# Refuse a runtime dir we do not own or that is a symlink (CWE-377).
+if test -d $__forgum_runtime
+    if test -L $__forgum_runtime; or not test -O $__forgum_runtime
+        set -g __forgum_runtime "$HOME/.config/forgum/runtime"
+    end
+end
+mkdir -p $__forgum_runtime 2>/dev/null; and chmod 700 $__forgum_runtime 2>/dev/null
 # Startup safety: skip auto-render in non-interactive / non-TTY / CI shells,
 # and when NO_COLOR or reduced motion is requested.
 set -g __forgum_skip 0

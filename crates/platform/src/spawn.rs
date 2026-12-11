@@ -585,18 +585,23 @@ pub fn find_forgum_pids() -> Vec<u32> {
         }
     }
 
-    // Fallback: use pgrep on macOS or systems where /proc isn't populated
+    // Fallback: use pgrep on macOS or systems where /proc isn't populated.
+    // Exact process-name match (-x), never a cmdline substring (-f):
+    // `vim ~/forgum-notes.md` must not be mistaken for a forgum process
+    // that kill_process may then SIGKILL (CWE-283, W-07).
     if pids.is_empty() {
-        if let Ok(output) = std::process::Command::new("pgrep")
-            .arg("-f")
-            .arg("forgum")
-            .output()
-        {
-            let out_str = String::from_utf8_lossy(&output.stdout);
-            for line in out_str.lines() {
-                if let Ok(pid) = line.trim().parse::<u32>() {
-                    if pid != me {
-                        pids.push(pid);
+        for name in ["forgum", "forgum-engine"] {
+            if let Ok(output) = std::process::Command::new("pgrep")
+                .arg("-x")
+                .arg(name)
+                .output()
+            {
+                let out_str = String::from_utf8_lossy(&output.stdout);
+                for line in out_str.lines() {
+                    if let Ok(pid) = line.trim().parse::<u32>() {
+                        if pid != me {
+                            pids.push(pid);
+                        }
                     }
                 }
             }

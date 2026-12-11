@@ -529,6 +529,12 @@ pub fn calculate_luminance(r: u8, g: u8, b: u8) -> u8 {
 #[must_use]
 pub fn parse_hex_color(s: &str) -> Option<(u8, u8, u8)> {
     let s = s.trim().trim_start_matches('#');
+    // The slicing below is byte-indexed: reject anything non-ASCII or
+    // non-hex up front so a multi-byte char can never cause a
+    // non-char-boundary panic (CWE-20, W-04).
+    if !s.is_ascii() || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     match s.len() {
         6 => {
             let r = u8::from_str_radix(&s[0..2], 16).ok()?;
@@ -1115,6 +1121,11 @@ mod tests {
         assert_eq!(parse_hex_color("#fff"), Some((255, 255, 255)));
         assert_eq!(parse_hex_color("#FF1E1E2E"), Some((30, 30, 46)));
         assert_eq!(parse_hex_color("invalid"), None);
+        // W-04: byte-length 3/6/8 non-ASCII inputs must return None, never
+        // panic on a non-char-boundary byte slice.
+        assert_eq!(parse_hex_color("€"), None); // 3 bytes
+        assert_eq!(parse_hex_color("aé€"), None); // 6 bytes
+        assert_eq!(parse_hex_color("😀😀"), None); // 8 bytes
     }
 
     #[test]

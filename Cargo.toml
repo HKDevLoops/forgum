@@ -49,9 +49,6 @@ excessive_precision = "allow"
 approx_constant = "allow"
 manual_range_contains = "allow"
 
-[workspace.dependencies]
-windows-sys = { version = "0.61", default-features = false }
-
 [profile.release]
 opt-level = 3
 lto = "thin"

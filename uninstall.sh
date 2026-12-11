@@ -102,7 +102,12 @@ RC_FILES=(
 for rc in "${RC_FILES[@]}"; do
   if [ -f "$rc" ]; then
     if grep -q ">>> forgum" "$rc" 2>/dev/null; then
-      sed -i.bak '/# >>> forgum/,/# <<< forgum/d' "$rc" 2>/dev/null || sed -i '' '/# >>> forgum/,/# <<< forgum/d' "$rc" 2>/dev/null || true
+      if grep -q "<<< forgum" "$rc" 2>/dev/null; then
+        sed -i.bak '/# >>> forgum/,/# <<< forgum/d' "$rc" 2>/dev/null || sed -i '' '/# >>> forgum/,/# <<< forgum/d' "$rc" 2>/dev/null || true
+      else
+        # Unterminated marker block: never delete to EOF (I-09).
+        sed -i.bak '/# >>> forgum/d' "$rc" 2>/dev/null || sed -i '' '/# >>> forgum/d' "$rc" 2>/dev/null || true
+      fi
       rm -f "${rc}.bak" 2>/dev/null || true
       echo "✓ Removed hooks from $rc"
     fi

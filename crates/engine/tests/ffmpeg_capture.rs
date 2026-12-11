@@ -704,7 +704,7 @@ fn ffmpeg_whole_output_capture_and_manifest() {
     }
     let manifest_path = out_dir.join("manifest.json");
     let whole = serde_json::json!({
-        "generated_at": chrono::Utc::now().to_rfc3339(),
+        "generated_at": jiff::Timestamp::now().to_string(),
         "cows": names.len(),
         "frames_per_cow": FRAMES_PER_ANIM,
         "total_frames": total_frames,

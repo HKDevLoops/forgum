@@ -3289,21 +3289,7 @@ export extern "forgum" [
                 .completions_script_path()
                 .and_then(|cp| sh.shell_source_command(&cp))
                 .unwrap_or_default();
-            let hook_cmd = match sh {
-                Shell::Bash => "eval \"$(forgum init bash)\"",
-                Shell::Zsh => "eval \"$(forgum init zsh)\"",
-                Shell::Fish => "forgum init fish | source",
-                Shell::Pwsh | Shell::PowerShell => "Invoke-Expression (&forgum init pwsh)",
-                Shell::Nushell => "forgum init nushell",
-                Shell::Elvish => "eval (forgum init elvish | slurp)",
-                Shell::Tcsh => "eval `forgum init tcsh`",
-                Shell::Ksh => "eval \"$(forgum init ksh)\"",
-                Shell::Ion => "eval $(forgum init ion)",
-                Shell::Oil => "eval \"$(forgum init oil)\"",
-                Shell::Yash => "eval \"$(forgum init yash)\"",
-                Shell::Xonsh => "exec($(forgum init xonsh))",
-                _ => "forgum init",
-            };
+            let hook_cmd = sh.init_hook_command();
             let block = format!(
                 "# >>> forgum >>>\n# Completions canonically stored in ~/.config/forgum/completions/\n{comp_cmd}\n{hook_cmd}\n# <<< forgum <<<\n"
             );

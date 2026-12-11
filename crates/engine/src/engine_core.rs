@@ -1278,6 +1278,13 @@ fn sim_thread(
                     governor.resync(Instant::now());
                 }
                 ControlMsg::Speed(s) => {
+                    // E-05: defense in depth - clamp even if a future producer
+                    // bypasses the parser clamp. NaN falls back to 1.0.
+                    let s = if s.is_finite() {
+                        s.clamp(0.05, 8.0)
+                    } else {
+                        1.0
+                    };
                     user_speed = s;
                     if !battery_throttled {
                         sim.scheduler.set_speed(s);
@@ -1405,8 +1412,17 @@ fn presenter_requested() -> bool {
     // Cheapest gates first: skip the DECRQM probe entirely when a graphics
     // protocol is in play (presenter is predetermined off), so the probe
     // never consumes stdin in that configuration either.
-    !forgum_platform::graphics_renderer_available()
-        && forgum_platform::dec2026_presenter_should_enable_current()
+    presenter_requested_with(
+        forgum_platform::graphics_renderer_available(),
+        forgum_platform::dec2026_presenter_should_enable_current,
+    )
+}
+
+/// Review round 1 (MED-1): graphics veto must short-circuit BEFORE the
+/// DECRQM probe runs — the probe consumes stdin and must not fire when
+/// the presenter is predetermined off. Pure decision, unit-tested.
+fn presenter_requested_with(graphics_available: bool, probe: impl FnOnce() -> bool) -> bool {
+    !graphics_available && probe()
 }
 
 /// State owned exclusively by the RENDER thread.
@@ -2457,6 +2473,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn presenter_request_skips_probe_when_graphics_available() {
+        // Review round 1 (MED-1): the graphics veto must short-circuit
+        // BEFORE the DECRQM probe runs — the probe consumes stdin and must
+        // not fire when the presenter is predetermined off.
+        let probe_called = std::cell::Cell::new(false);
+        let r = presenter_requested_with(true, || {
+            probe_called.set(true);
+            true
+        });
+        assert!(!r);
+        assert!(
+            !probe_called.get(),
+            "probe must not run when graphics vetoes the presenter"
+        );
+
+        let probe_called = std::cell::Cell::new(false);
+        let r = presenter_requested_with(false, || {
+            probe_called.set(true);
+            true
+        });
+        assert!(r);
+        assert!(probe_called.get());
+
+        assert!(!presenter_requested_with(false, || false));
+    }
+
+    #[test]
     fn frame_clone_produces_independent_snapshot() {
         let cells = vec![Cell::default(); 80 * 24];
         let frame = Arc::new(Frame {
@@ -2618,8 +2661,10 @@ mod tests {
         assert_eq!(cfg.render_mode, None);
         assert_eq!(resolve_subcell_mode(&cfg), SubCellMode::Ascii1x1);
 
-        let mut cfg = SceneConfig::default();
-        cfg.render_mode = Some("ascii".to_string());
+        let cfg = SceneConfig {
+            render_mode: Some("ascii".to_string()),
+            ..Default::default()
+        };
         assert_eq!(resolve_subcell_mode(&cfg), SubCellMode::Ascii1x1);
 
         // C-2: the scene framebuffer is cell-resolution, so sub-cell
@@ -2627,16 +2672,22 @@ mod tests {
         // squashing into the top-left. This holds for halfblock (the
         // cli quarantine target for braille/hybrid) and for braille/
         // hybrid reaching here via programmatic scenes (I-R5).
-        let mut cfg = SceneConfig::default();
-        cfg.render_mode = Some("halfblock".to_string());
+        let cfg = SceneConfig {
+            render_mode: Some("halfblock".to_string()),
+            ..Default::default()
+        };
         assert_eq!(resolve_subcell_mode(&cfg), SubCellMode::Ascii1x1);
 
-        let mut cfg = SceneConfig::default();
-        cfg.render_mode = Some("braille".to_string());
+        let cfg = SceneConfig {
+            render_mode: Some("braille".to_string()),
+            ..Default::default()
+        };
         assert_eq!(resolve_subcell_mode(&cfg), SubCellMode::Ascii1x1);
 
-        let mut cfg = SceneConfig::default();
-        cfg.render_mode = Some("HYBRID".to_string());
+        let cfg = SceneConfig {
+            render_mode: Some("HYBRID".to_string()),
+            ..Default::default()
+        };
         assert_eq!(resolve_subcell_mode(&cfg), SubCellMode::Ascii1x1);
     }
 
@@ -2646,8 +2697,10 @@ mod tests {
         let data_dir = std::env::temp_dir().join("forgum_test_aniso");
         let _ = std::fs::create_dir_all(&data_dir);
 
-        let mut config = SceneConfig::default();
-        config.anisotropic_filtering = 4;
+        let config = SceneConfig {
+            anisotropic_filtering: 4,
+            ..Default::default()
+        };
         let cow_dna = CowDna::default();
         let active = Arc::new(std::sync::RwLock::new(String::new()));
         let _sim = SimState::new(&config, 40, 12, cow_dna, 0, None, data_dir.clone(), active);

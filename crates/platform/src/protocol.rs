@@ -605,7 +605,7 @@ impl SceneConfig {
     pub fn parse_with_format(text: &str, format: ConfigFormat) -> Result<Self, String> {
         let mut cfg: Self = match format {
             ConfigFormat::Json => serde_json::from_str(text).map_err(|e| e.to_string())?,
-            ConfigFormat::Yaml => serde_yaml::from_str(text).map_err(|e| e.to_string())?,
+            ConfigFormat::Yaml => serde_yaml_ng::from_str(text).map_err(|e| e.to_string())?,
             ConfigFormat::Toml => toml::from_str(text).map_err(|e| e.to_string())?,
         };
         cfg.validate();
@@ -615,7 +615,7 @@ impl SceneConfig {
     pub fn serialize_with_format(&self, format: ConfigFormat) -> Result<String, String> {
         match format {
             ConfigFormat::Json => serde_json::to_string_pretty(self).map_err(|e| e.to_string()),
-            ConfigFormat::Yaml => serde_yaml::to_string(self).map_err(|e| e.to_string()),
+            ConfigFormat::Yaml => serde_yaml_ng::to_string(self).map_err(|e| e.to_string()),
             ConfigFormat::Toml => toml::to_string_pretty(self).map_err(|e| e.to_string()),
         }
     }

@@ -205,7 +205,9 @@ impl FetchInfo {
         let (resolved_type, info_opt) = resolve_acceleration(AccelerationMode::Auto);
         // Hardware-probe device names are external text (driver/OS
         // strings): neutralize once, at construction (fetch accel sink).
-        let accel_name = |fallback: &str| sanitize_accel_name(info_opt.as_ref().map(|i| i.name.as_str()), fallback);
+        let accel_name = |fallback: &str| {
+            sanitize_accel_name(info_opt.as_ref().map(|i| i.name.as_str()), fallback)
+        };
         let accel = match resolved_type {
             GpuDeviceType::Dedicated => {
                 format!("Vulkan 1.3 Compute (Dedicated: {})", accel_name("GPU"))
@@ -545,7 +547,10 @@ mod sanitize_accel_tests {
 
     #[test]
     fn accel_name_plain_string_passes_through() {
-        assert_eq!(sanitize_accel_name(Some("NVIDIA GeForce RTX 3050"), "GPU"), "NVIDIA GeForce RTX 3050");
+        assert_eq!(
+            sanitize_accel_name(Some("NVIDIA GeForce RTX 3050"), "GPU"),
+            "NVIDIA GeForce RTX 3050"
+        );
     }
 
     #[test]

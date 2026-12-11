@@ -156,11 +156,14 @@ impl DaemonSocket {
                                     &mut len,
                                 )
                             };
-                            if ret == 0 {
-                                let my_uid = unsafe { libc::getuid() };
-                                if ucred.uid != my_uid {
-                                    return Ok(None);
-                                }
+                            if ret != 0 {
+                                // Fail closed: a failed credential query must
+                                // never degrade into "trust everything" (W-05).
+                                return Ok(None);
+                            }
+                            let my_uid = unsafe { libc::getuid() };
+                            if ucred.uid != my_uid {
+                                return Ok(None);
                             }
                         }
                         #[cfg(any(target_os = "macos", target_os = "freebsd"))]
@@ -170,11 +173,13 @@ impl DaemonSocket {
                             let mut euid: libc::uid_t = 0;
                             let mut egid: libc::gid_t = 0;
                             let ret = unsafe { libc::getpeereid(fd, &mut euid, &mut egid) };
-                            if ret == 0 {
-                                let my_uid = unsafe { libc::getuid() };
-                                if euid != my_uid {
-                                    return Ok(None);
-                                }
+                            if ret != 0 {
+                                // Fail closed (W-05): never trust on query failure.
+                                return Ok(None);
+                            }
+                            let my_uid = unsafe { libc::getuid() };
+                            if euid != my_uid {
+                                return Ok(None);
                             }
                         }
                     }
@@ -225,11 +230,17 @@ impl DaemonSocket {
 
                 if ok == 0 {
                     let err = io::Error::last_os_error();
-                    #[allow(unsafe_code)]
-                    unsafe {
-                        windows_sys::Win32::Foundation::CloseHandle(new_handle);
+                    // I-03: a client can connect between CreateNamedPipeW and
+                    // ConnectNamedPipe; the OS then reports ERROR_PIPE_CONNECTED,
+                    // which means the connection succeeded.
+                    const ERROR_PIPE_CONNECTED: i32 = 535;
+                    if err.raw_os_error() != Some(ERROR_PIPE_CONNECTED) {
+                        #[allow(unsafe_code)]
+                        unsafe {
+                            windows_sys::Win32::Foundation::CloseHandle(new_handle);
+                        }
+                        return Err(PlatformError::Io(err));
                     }
-                    return Err(PlatformError::Io(err));
                 }
 
                 // Peer Credential Verification (Windows):
@@ -243,7 +254,8 @@ impl DaemonSocket {
                             &mut client_pid,
                         )
                     };
-                    if ret != 0 && client_pid != 0 && !crate::spawn::is_forgum_process(client_pid) {
+                    if ret == 0 || client_pid == 0 || !crate::spawn::is_forgum_process(client_pid) {
+                        // Fail closed (W-05): no PID means no verified peer.
                         unsafe {
                             windows_sys::Win32::System::Pipes::DisconnectNamedPipe(new_handle);
                             windows_sys::Win32::Foundation::CloseHandle(new_handle);
@@ -336,7 +348,8 @@ impl DaemonSocket {
                         &mut server_pid,
                     )
                 };
-                if ret != 0 && server_pid != 0 && !crate::spawn::is_forgum_process(server_pid) {
+                if ret == 0 || server_pid == 0 || !crate::spawn::is_forgum_process(server_pid) {
+                    // Fail closed (W-05): an unverifiable server is rejected.
                     unsafe {
                         windows_sys::Win32::Foundation::CloseHandle(handle);
                     }
@@ -406,6 +419,12 @@ impl SocketConnection {
             }
             #[cfg(windows)]
             Self::Windows(handle) => {
+                use std::time::{Duration, Instant};
+                // Time-bounded read: the Unix branch has a 3s socket timeout;
+                // the Windows pipe branch must not let a slowloris client
+                // stall the single control thread forever (CWE-400, W-06).
+                const READ_DEADLINE: Duration = Duration::from_secs(3);
+                let deadline = Instant::now() + READ_DEADLINE;
                 let mut line = Vec::new();
                 let mut buf = [0u8; 1];
 
@@ -416,11 +435,46 @@ impl SocketConnection {
                             "IPC command line exceeds 64KB maximum limit",
                         )));
                     }
+                    // PeekNamedPipe never blocks: wait for a byte against the
+                    // deadline instead of blocking inside ReadFile.
+                    let mut available = 0u32;
+                    // SAFETY: handle is a valid server pipe handle; a null
+                    // buffer with zero length is a legal peek request, and
+                    // available is a valid output pointer.
+                    #[allow(unsafe_code)]
+                    let peeked = unsafe {
+                        windows_sys::Win32::System::Pipes::PeekNamedPipe(
+                            *handle,
+                            std::ptr::null_mut(),
+                            0,
+                            std::ptr::null_mut(),
+                            &mut available,
+                            std::ptr::null_mut(),
+                        )
+                    };
+                    if peeked == 0 {
+                        // Broken pipe: treat like EOF.
+                        if line.is_empty() {
+                            return Ok(None);
+                        }
+                        break;
+                    }
+                    if available == 0 {
+                        if Instant::now() >= deadline {
+                            return Err(PlatformError::Io(io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "IPC connection timed out waiting for line delimiter",
+                            )));
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                        continue;
+                    }
                     let mut bytes_read = 0u32;
                     // SAFETY: handle is valid (server pipe handle), buf is a
                     // valid 1-byte buffer, and bytes_read is a valid pointer
                     // for the output count. We pass null for OVERLAPPED
-                    // since this is a blocking pipe.
+                    // since this is a blocking pipe, and we only read after
+                    // PeekNamedPipe reported a byte is available.
                     #[allow(unsafe_code)]
                     let ok = unsafe {
                         windows_sys::Win32::Storage::FileSystem::ReadFile(

@@ -1152,7 +1152,7 @@ fn t1_f20_test04_workflow_yaml_is_valid_syntax() {
         let full = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(p);
         if full.exists() {
             let content = fs::read_to_string(&full).expect("read yaml");
-            let parsed: Result<serde_yaml::Value, _> = serde_yaml::from_str(&content);
+            let parsed: Result<serde_yaml_ng::Value, _> = serde_yaml_ng::from_str(&content);
             assert!(parsed.is_ok(), "Workflow file {} must be valid YAML", p);
         }
     }

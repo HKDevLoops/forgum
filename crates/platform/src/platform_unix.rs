@@ -209,6 +209,53 @@ pub fn is_parent_shell_in_foreground(parent_pid: Option<u32>) -> bool {
     true
 }
 
+/// Returns `true` when `pid` shares this process's controlling terminal,
+/// or when terminal identity cannot be determined (legacy behavior).
+///
+/// Used to scope single-instance pane takeover: a Forgum running in a
+/// different PTY/pane must never be terminated or commandeered by this
+/// one, even when both inherited the same parent-derived session id
+/// (parallel test harnesses spawning many PTYs from one parent process).
+#[must_use]
+pub fn process_shares_terminal(pid: u32) -> bool {
+    let me = std::process::id();
+    if pid == me {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    let decision = shares_tty_from_numbers(tty_nr_of(me), tty_nr_of(pid));
+    #[cfg(not(target_os = "linux"))]
+    let decision = {
+        // No portable, allocation-free way to read another process's tty
+        // (macOS/BSD lack /proc): keep the legacy same-pane assumption.
+        let _ = pid;
+        true
+    };
+    decision
+}
+
+/// Controlling tty number (field 7 of `/proc/<pid>/stat`); `None` when the
+/// process or its stat file is unavailable. The comm field may contain
+/// spaces and parentheses, so parse from the LAST ')'.
+#[cfg(target_os = "linux")]
+fn tty_nr_of(pid: u32) -> Option<i64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let tail = stat.rsplit_once(')')?.1;
+    // After comm: state(3) ppid(4) pgrp(5) session(6) tty_nr(7).
+    tail.split_whitespace().nth(3)?.parse().ok()
+}
+
+/// Pure decision for the Linux branch of [`process_shares_terminal`]:
+/// both sides must have a real tty and they must match. Unknown identity
+/// (missing /proc entry, no controlling tty) keeps the legacy assumption.
+#[cfg(target_os = "linux")]
+fn shares_tty_from_numbers(mine: Option<i64>, theirs: Option<i64>) -> bool {
+    match (mine, theirs) {
+        (Some(a), Some(b)) if a > 0 && b > 0 => a == b,
+        _ => true,
+    }
+}
+
 #[cfg(test)]
 #[cfg(target_family = "unix")]
 mod tests {
@@ -223,5 +270,23 @@ mod tests {
     fn parent_pid_is_something() {
         // On every Unix test environment we should have a parent PID.
         assert!(parent_pid().is_some());
+    }
+
+    #[test]
+    fn process_shares_terminal_with_self() {
+        assert!(process_shares_terminal(std::process::id()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tty_identity_scopes_pane_takeover() {
+        // Same tty -> same pane; different tty -> different pane.
+        assert!(shares_tty_from_numbers(Some(34816), Some(34816)));
+        assert!(!shares_tty_from_numbers(Some(34816), Some(34817)));
+        // Unknown identity keeps the legacy assumption.
+        assert!(shares_tty_from_numbers(Some(34816), None));
+        assert!(shares_tty_from_numbers(None, Some(34816)));
+        // No controlling tty on either side is not evidence of difference.
+        assert!(shares_tty_from_numbers(Some(34816), Some(0)));
     }
 }

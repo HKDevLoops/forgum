@@ -447,18 +447,32 @@ pub fn run_health_check(explicit_config: Option<&Path>) -> HealthReport {
     // a silent Unsupported/Timeout on pipes or dead terminals) joined with
     // the env-heuristic sync belief, the presenter auto-enable decision,
     // and graphics-protocol detection. Sanitized at the format_ansi sink.
-    let dec2026_probe = forgum_platform::probe_dec2026_sync_cached();
-    let presenter_enabled = forgum_platform::dec2026_presenter_should_enable(
-        dec2026_probe,
-        forgum_platform::MuxSyncEvidence::from_env(),
-    ) && !forgum_platform::graphics_renderer_available();
+    // Never fire the probe when a graphics backend may own the terminal's
+    // escape stream — report it as skipped instead of consuming stdin.
+    let graphics_active =
+        forgum_platform::detect_graphics_cap() != forgum_platform::GraphicsCaps::None;
+    let dec2026_probe = if graphics_active {
+        None
+    } else {
+        Some(forgum_platform::probe_dec2026_sync_cached())
+    };
+    let probe_text = dec2026_probe
+        .map(|p| p.as_str())
+        .unwrap_or("skipped (graphics backend)");
+    let presenter_enabled = !graphics_active
+        && dec2026_probe.is_some_and(|p| {
+            forgum_platform::dec2026_presenter_should_enable(
+                p,
+                forgum_platform::MuxSyncEvidence::from_env(),
+            )
+        });
     term_items.push(HealthItem {
         status: HealthStatus::Info,
         title: format!(
             "Multiplexer & Sync Protocol: Mux='{}', Synchronized Updates={}, DECRQM Probe={}",
             mux.name(),
             caps.sync,
-            dec2026_probe.as_str()
+            probe_text
         ),
         details: vec![
             format!("Multiplexer detected: {}", mux.name()),
@@ -472,7 +486,7 @@ pub fn run_health_check(explicit_config: Option<&Path>) -> HealthReport {
             ),
             format!(
                 "DECRQM probe (CSI ?2026 $p, 100ms): {} — Dec2026Presenter auto-enable: {}",
-                dec2026_probe.as_str(),
+                probe_text,
                 if presenter_enabled {
                     "on"
                 } else {
@@ -957,7 +971,9 @@ pub fn run_health_check(explicit_config: Option<&Path>) -> HealthReport {
 
     HealthReport {
         version: crate::VERSION.to_string(),
-        timestamp: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        timestamp: jiff::ZonedDateTime::now()
+            .strftime("%Y-%m-%d %H:%M:%S")
+            .to_string(),
         sections,
         ok_count,
         warn_count,

@@ -94,10 +94,16 @@ fn chrono_free_timestamp() -> String {
 /// Remove daemon state file.
 pub fn cleanup_daemon_state(session_id: &str) {
     let path = forgum_platform::daemon_state_path(session_id);
+    // E-03: reuse the SANITIZED file name from daemon_state_path - never join
+    // the raw env-derived session id into a path (it could contain `..` and
+    // delete arbitrary *.json files such as the user's config).
+    let file_name = path.file_name().map(|n| n.to_owned());
     let _ = std::fs::remove_file(path);
-    for dir in forgum_platform::candidate_runtime_dirs() {
-        let _ = std::fs::remove_file(dir.join(format!("daemon-{}.json", session_id)));
-        let _ = std::fs::remove_file(dir.join("daemon.json"));
+    if let Some(file_name) = file_name {
+        for dir in forgum_platform::candidate_runtime_dirs() {
+            let _ = std::fs::remove_file(dir.join(&file_name));
+            let _ = std::fs::remove_file(dir.join("daemon.json"));
+        }
     }
 }
 

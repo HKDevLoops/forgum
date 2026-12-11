@@ -401,31 +401,43 @@ mod tests {
 
     #[test]
     fn split_dispatch_banner_from_config_and_modes() {
-        let mut cfg = SceneConfig::default();
-        cfg.banner = true;
+        let cfg = SceneConfig {
+            banner: true,
+            ..Default::default()
+        };
         assert_eq!(resolve_split_dispatch(&cfg), SplitDispatch::Banner);
 
-        let mut cfg = SceneConfig::default();
-        cfg.split_mode = Some("precmd".into());
+        let cfg = SceneConfig {
+            split_mode: Some("precmd".into()),
+            ..Default::default()
+        };
         assert_eq!(resolve_split_dispatch(&cfg), SplitDispatch::Banner);
 
-        let mut cfg = SceneConfig::default();
-        cfg.split_mode = Some("disabled".into());
+        let mut cfg = SceneConfig {
+            split_mode: Some("disabled".into()),
+            ..Default::default()
+        };
         cfg.split_scroll = true;
         assert_eq!(resolve_split_dispatch(&cfg), SplitDispatch::Foreground);
 
-        let mut cfg = SceneConfig::default();
-        cfg.split_mode = Some("decstbm".into());
+        let cfg = SceneConfig {
+            split_mode: Some("decstbm".into()),
+            ..Default::default()
+        };
         assert_eq!(resolve_split_dispatch(&cfg), SplitDispatch::Background);
 
-        let mut cfg = SceneConfig::default();
-        cfg.split_mode = Some("native".into());
+        let mut cfg = SceneConfig {
+            split_mode: Some("native".into()),
+            ..Default::default()
+        };
         cfg.split_scroll = true;
         assert_eq!(resolve_split_dispatch(&cfg), SplitDispatch::Native);
 
         // R-2: config-only native (no other split flag) is not dead.
-        let mut cfg = SceneConfig::default();
-        cfg.split_mode = Some("native".into());
+        let cfg = SceneConfig {
+            split_mode: Some("native".into()),
+            ..Default::default()
+        };
         assert_eq!(resolve_split_dispatch(&cfg), SplitDispatch::Native);
 
         assert_eq!(
@@ -465,8 +477,10 @@ mod tests {
 
     #[test]
     fn bounded_split_alias_bounds_columns() {
-        let mut config = SceneConfig::default();
-        config.split_mode = Some("bounded".into());
+        let config = SceneConfig {
+            split_mode: Some("bounded".into()),
+            ..Default::default()
+        };
         let (cols, _) = compute_reserved_dimensions_with_cols(120, 40, 10, 30, &config);
         assert_eq!(cols, 34);
     }

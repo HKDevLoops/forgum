@@ -133,7 +133,11 @@ function forgum {
     }
 
     $json = $scene | ConvertTo-Json -Compress -Depth 5
-    $tmp = [System.IO.Path]::GetTempFileName() + '.json'
+    # I-05: GetTempFileName() creates the base file; keep its unique name but
+    # track every created path so the finally block removes both it and the
+    # .json file actually written.
+    $tmpBase = [System.IO.Path]::GetTempFileName()
+    $tmp = "$tmpBase.json"
 
     try {
         $utf8NoBom = New-Object System.Text.UTF8Encoding $false
@@ -148,8 +152,10 @@ function forgum {
             Write-Warning "forgum-engine exited with code $exitCode"
         }
     } finally {
-        if (Test-Path -LiteralPath $tmp) {
-            try { Remove-Item -LiteralPath $tmp -Force -ErrorAction Stop } catch { }
+        foreach ($f in @($tmp, $tmpBase)) {
+            if (Test-Path -LiteralPath $f) {
+                try { Remove-Item -LiteralPath $f -Force -ErrorAction Stop } catch { }
+            }
         }
     }
 }

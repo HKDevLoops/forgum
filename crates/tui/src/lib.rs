@@ -101,12 +101,45 @@ impl Drop for TuiTerminalGuard {
 
 /// Write a configuration file atomically using a temporary file and rename.
 fn atomic_write_config(target_path: &Path, content: &str) -> anyhow::Result<()> {
+    use std::io::Write;
     if let Some(parent) = target_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let tmp_path = target_path.with_extension(format!("tmp.{}", std::process::id()));
-    fs::write(&tmp_path, content)
+    // I-05: unpredictable name + create_new (O_EXCL) so a pre-planted
+    // symlink at the temp path can never redirect this write.
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut tmp_path = target_path.to_path_buf();
+    let mut file = None;
+    for attempt in 0..10u32 {
+        tmp_path =
+            target_path.with_extension(format!("tmp.{}.{}.{}", std::process::id(), stamp, attempt));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+        {
+            Ok(f) => {
+                file = Some(f);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(e).with_context(|| format!("create temp file {}", tmp_path.display()))
+            }
+        }
+    }
+    let mut file = file.ok_or_else(|| {
+        anyhow::anyhow!(
+            "could not create a unique temp file next to {}",
+            target_path.display()
+        )
+    })?;
+    file.write_all(content.as_bytes())
         .with_context(|| format!("write temp file {}", tmp_path.display()))?;
+    drop(file);
     fs::rename(&tmp_path, target_path).with_context(|| {
         format!(
             "atomic rename {} -> {}",

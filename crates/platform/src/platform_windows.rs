@@ -312,6 +312,50 @@ pub fn is_parent_shell_in_foreground(parent_pid: Option<u32>) -> bool {
     true
 }
 
+/// Returns `true` when `pid` is attached to the same terminal/console as
+/// this process, or when the console cannot be queried (legacy behavior).
+///
+/// Used to scope single-instance pane takeover: a Forgum running in a
+/// different PTY/pane must never be terminated or commandeered by this
+/// one, even when both inherited the same parent-derived session id
+/// (parallel test harnesses spawning many PTYs from one parent process).
+#[allow(unsafe_code)]
+#[must_use]
+pub fn process_shares_terminal(pid: u32) -> bool {
+    use windows_sys::Win32::System::Console::GetConsoleProcessList;
+
+    let me = std::process::id();
+    if pid == me {
+        return true;
+    }
+    let mut pids = [0u32; 64];
+    let count = unsafe { GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32) };
+    if count == 0 {
+        // Not attached to a console: no evidence of a different terminal.
+        return true;
+    }
+    let len = (count as usize).min(pids.len());
+    if count as usize > pids.len() {
+        // Truncated list: cannot prove the peer is elsewhere.
+        return true;
+    }
+    shares_console_from_list(pid, me, &pids[..len])
+}
+
+/// Pure decision for [`process_shares_terminal`]: `pid` is us, or it appears
+/// among the processes attached to our console. An empty list (console query
+/// unavailable) keeps the legacy "assume same pane" behavior so takeover
+/// still works where the console API is unavailable.
+fn shares_console_from_list(pid: u32, me: u32, console_pids: &[u32]) -> bool {
+    if pid == me {
+        return true;
+    }
+    if console_pids.is_empty() {
+        return true;
+    }
+    console_pids.contains(&pid)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,5 +372,23 @@ mod tests {
         if let Some(p) = parent_pid() {
             assert!(p > 0);
         }
+    }
+
+    #[test]
+    fn console_membership_scopes_pane_takeover() {
+        // Self is always "same terminal", even with no console list.
+        assert!(shares_console_from_list(7, 7, &[]));
+        assert!(shares_console_from_list(7, 7, &[7, 42]));
+        // A peer attached to our console is a same-pane peer (takeover ok).
+        assert!(shares_console_from_list(42, 7, &[7, 42]));
+        // A peer attached to a DIFFERENT console (another PTY/pane) is not.
+        assert!(!shares_console_from_list(42, 7, &[7, 99]));
+        // Unknown console list keeps the legacy assumption.
+        assert!(shares_console_from_list(42, 7, &[]));
+    }
+
+    #[test]
+    fn process_shares_terminal_with_self() {
+        assert!(process_shares_terminal(std::process::id()));
     }
 }

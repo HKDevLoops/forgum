@@ -298,6 +298,35 @@ pub struct NativeSplitPlan {
     pub explanation: &'static str,
 }
 
+/// Quote one argument for the POSIX shell that iTerm2 uses to run a
+/// split-pane command, so argument boundaries survive and no argument can
+/// inject shell syntax.
+fn shell_quote_arg(arg: &str) -> String {
+    if !arg.is_empty()
+        && arg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:=@%+".contains(c))
+    {
+        return arg.to_string();
+    }
+    format!("'{}'", arg.replace('\'', "'\\''"))
+}
+
+/// Escape text for embedding inside an AppleScript double-quoted literal:
+/// backslashes and quotes must be escaped, and control characters are
+/// dropped so a payload can never terminate the literal (CWE-78, W-03).
+fn applescript_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars().filter(|c| !c.is_control()) {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Plan a native multiplexer or terminal split pane command.
 pub fn plan_native_split(
     emulator: TerminalEmulator,
@@ -424,9 +453,16 @@ pub fn plan_native_split(
             })
         }
         TerminalEmulator::ITerm2 => {
+            // W-03: quote each forwarded argument for the shell and escape the
+            // whole command for AppleScript - never interpolate raw text.
+            let cmd = forgum_args
+                .iter()
+                .map(|a| shell_quote_arg(a))
+                .collect::<Vec<_>>()
+                .join(" ");
             let script = format!(
                 "tell application \"iTerm2\" to tell current session of current window to split horizontally with default profile command \"{}\"",
-                forgum_args.join(" ")
+                applescript_escape(&cmd)
             );
             Some(NativeSplitPlan {
                 target: "iterm2",
@@ -866,13 +902,11 @@ impl TerminalCapabilities {
         let is_tty = is_stdout_tty();
         // Graphics detection first: when a sixel/kitty backend is in
         // play the presenter is vetoed and the DECRQM probe would be
-        // wasted (and would consume stdin), so skip it entirely.
+        // wasted (and would consume stdin). `detect_sync_support()` applies
+        // the same veto internally; the explicit check keeps the veto
+        // visible at this call site.
         let graphics = detect_graphics_cap();
-        let sync = if graphics == GraphicsCaps::None {
-            detect_sync_support()
-        } else {
-            false
-        };
+        let sync = detect_sync_support();
         let emulator = detect_terminal_emulator();
         let has_term = is_tty || has_controlling_terminal();
         let split_mode = if !has_term {
@@ -1104,7 +1138,15 @@ pub fn detect_sync_support() -> bool {
     if !is_stdout_tty() && !has_controlling_terminal() {
         return false;
     }
-    // Multiplexer veto first: it costs nothing and avoids emitting the
+    // Graphics veto first: a sixel/kitty backend owns the terminal's
+    // escape stream, and the DECRQM query would race it (and consume
+    // stdin the graphics layer owns). This lives HERE, not only at the
+    // call sites, so every entry point (per-frame legacy wrap, banner /
+    // overlay factories, capability probe) inherits it.
+    if graphics_vetoes_sync_probe(detect_graphics_cap()) {
+        return false;
+    }
+    // Multiplexer veto next: it costs nothing and avoids emitting the
     // DECRQM query at all inside tmux/Zellij without passthrough.
     if MuxSyncEvidence::from_env().blocks_sync() {
         return false;
@@ -1117,6 +1159,12 @@ pub fn detect_sync_support() -> bool {
 /// Mirrors the env-hint logic used by the Sixel/Kitty backend, but returns a
 /// cfg-free enum instead of the (feature-gated) `Protocol`. Errs toward
 /// [`GraphicsCaps::None`] so the default ANSI path is never regressed.
+///
+/// Review round 1 (MED-1): when a graphics backend is present, the DECRQM
+/// sync probe must be skipped entirely — the reply would race the graphics
+/// protocol's own escape traffic and consume stdin bytes the graphics layer
+/// owns. The veto decision is extracted as [`graphics_vetoes_sync_probe`]
+/// (unit-tested); the probe itself stays in `detect_sync_support`.
 #[must_use]
 pub fn detect_graphics_cap() -> GraphicsCaps {
     let term = std::env::var("TERM")
@@ -1141,6 +1189,12 @@ pub fn detect_graphics_cap() -> GraphicsCaps {
         return GraphicsCaps::Kitty;
     }
     GraphicsCaps::None
+}
+
+/// Review round 1 (MED-1): true when a graphics backend is present, meaning
+/// the DECRQM sync probe must be skipped entirely. Pure decision, unit-tested.
+fn graphics_vetoes_sync_probe(graphics: GraphicsCaps) -> bool {
+    graphics != GraphicsCaps::None
 }
 
 /// Runtime gate for the synchronized-update escape sequences.
@@ -1400,8 +1454,10 @@ pub fn probe_dec2026_sync(timeout: std::time::Duration) -> Dec2026ProbeResult {
             run_dec2026_probe_loop_threaded(deadline, read_chunk_windows_wait);
         result
     };
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     let result = run_dec2026_probe_loop(deadline, read_available_within);
+    #[cfg(not(any(windows, unix)))]
+    let result = Dec2026ProbeResult::Unsupported;
     result
 }
 
@@ -1680,7 +1736,6 @@ impl Drop for ProbeInputMode {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn console_input_pending() -> bool {
-    use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::System::Console::{
         GetNumberOfConsoleInputEvents, GetStdHandle, STD_INPUT_HANDLE,
     };
@@ -1698,9 +1753,17 @@ fn console_input_pending() -> bool {
 /// Unix equivalent of the Windows pending-input guard: `poll(stdin, 0)`
 /// returns immediately with POLLIN set when input is already queued —
 /// the probe must not race the user's type-ahead.
-#[cfg(not(windows))]
+#[cfg(unix)]
 fn console_input_pending() -> bool {
     stdin_readable_within(std::time::Duration::ZERO)
+}
+
+/// Non-Unix, non-Windows targets (e.g. bare-metal/embedded): no cheap
+/// pending-input query exists, so fail safe and report "input pending"
+/// — the probe is skipped rather than risking stdin consumption.
+#[cfg(not(any(windows, unix)))]
+fn console_input_pending() -> bool {
+    true
 }
 
 #[cfg(windows)]
@@ -1788,6 +1851,13 @@ enum WaitOutcome {
 /// before every read, so a `Signaled` that races a stop still exits
 /// without touching the console — no byte is consumed after the reader
 /// is asked to stop.
+///
+/// Accepted residual race (round-3 review LOW-2): a stop set *after* the
+/// final pre-read check but before `ReadFile` entry can still consume one
+/// chunk. The window is a few instructions and the chunk is discarded by
+/// the caller's stop handling; closing it would require locking the
+/// console handle against the stopping thread, which the OS does not
+/// offer. Documented, not eliminated.
 #[cfg(any(windows, test))]
 fn wait_then_read<W, R>(
     stop: &std::sync::atomic::AtomicBool,
@@ -1850,7 +1920,6 @@ fn read_available_within(deadline: std::time::Instant, buf: &mut [u8]) -> Option
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn read_chunk_windows_wait(buf: &mut [u8], stop: &std::sync::atomic::AtomicBool) -> Option<usize> {
-    use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows_sys::Win32::Storage::FileSystem::ReadFile;
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE};
@@ -2022,6 +2091,16 @@ mod tests {
     }
 
     #[test]
+    fn graphics_backend_vetoes_sync_probe() {
+        // Review round 1 (MED-1): any detected graphics backend must veto
+        // the DECRQM probe (and hence render_sync's synchronized-output
+        // path); only a graphics-free terminal may probe.
+        assert!(graphics_vetoes_sync_probe(GraphicsCaps::Sixel));
+        assert!(graphics_vetoes_sync_probe(GraphicsCaps::Kitty));
+        assert!(!graphics_vetoes_sync_probe(GraphicsCaps::None));
+    }
+
+    #[test]
     fn probe_populates_sync_and_graphics() {
         let caps = TerminalCapabilities::probe();
         let _: bool = caps.sync;
@@ -2121,6 +2200,39 @@ mod tests {
         assert_eq!(
             TerminalEmulator::Dumb.recommended_split_mode(),
             SplitMode::Disabled
+        );
+    }
+
+    #[test]
+    fn iterm2_plan_escapes_shell_and_applescript_metacharacters() {
+        // W-03: an argument carrying `"` must not terminate the AppleScript
+        // literal, and arguments with spaces must keep their boundaries.
+        let args = vec![
+            "/usr/local/bin/forgum".to_string(),
+            "--text".to_string(),
+            "x\"; do shell script \"touch /tmp/pwned\"; --".to_string(),
+            "hello world".to_string(),
+        ];
+        let plan = plan_native_split(
+            TerminalEmulator::ITerm2,
+            &crate::mux::Mux::None,
+            10,
+            0.35,
+            &args,
+        )
+        .expect("iTerm2 plan");
+        let script = plan.args.join(" ");
+        assert!(
+            !script.contains("x\"; do shell script"),
+            "raw quote leaked: {script}"
+        );
+        assert!(
+            script.contains("\\\"touch /tmp/pwned\\\""),
+            "payload not escaped: {script}"
+        );
+        assert!(
+            script.contains("'hello world'"),
+            "argument boundary lost: {script}"
         );
     }
 
@@ -2713,18 +2825,18 @@ mod tests {
     #[test]
     fn scan_prefers_last_complete_frame_and_ignores_stale_prefix() {
         // Stale complete frame followed by the real one: the real one wins.
-        let bytes = b"[?2026;1$y noise [?2026;0$y";
+        let bytes = b"\x1b[?2026;1$y noise \x1b[?2026;0$y";
         assert_eq!(
             scan_decrqm_2026_response(bytes),
             Some(Dec2026ProbeResult::Unsupported)
         );
-        let bytes2 = b"[?2026;0$y trailing [?2026;2$y";
+        let bytes2 = b"\x1b[?2026;0$y trailing \x1b[?2026;2$y";
         assert_eq!(
             scan_decrqm_2026_response(bytes2),
             Some(Dec2026ProbeResult::Supported)
         );
         // Incomplete trailing frame: earlier complete frame still wins.
-        let bytes3 = b"[?2026;2$y then-garbage [?2026;";
+        let bytes3 = b"\x1b[?2026;2$y then-garbage \x1b[?2026;";
         assert_eq!(
             scan_decrqm_2026_response(bytes3),
             Some(Dec2026ProbeResult::Supported)
@@ -2780,7 +2892,7 @@ mod tests {
         // ESC at index 0: the hard cap still wins — keep the newest 1024
         // bytes (the leading ESC is lost, which is fine: a partial frame
         // longer than 1024 bytes is unrecoverable anyway).
-        let mut esc_first = vec![b''];
+        let mut esc_first = vec![0x1b];
         esc_first.extend_from_slice(&[b'b'; 5000]);
         super::trim_accumulated_keep_last_frame(&mut esc_first);
         assert_eq!(esc_first.len(), 1024);
@@ -2791,16 +2903,16 @@ mod tests {
     fn scan_skips_malformed_frame_and_finds_later_valid_one() {
         // Malformed terminator at the first candidate; the second frame is valid.
         assert_eq!(
-            scan_decrqm_2026_response(b"[?2026;1$x[?2026;2$y"),
+            scan_decrqm_2026_response(b"\x1b[?2026;1$x\x1b[?2026;2$y"),
             Some(Dec2026ProbeResult::Supported)
         );
-        // Malformed candidate followed by a non-frame tail: Unsupported.
-        assert_eq!(scan_decrqm_2026_response(b"[?2026;1$x hello"), None);
+        // Malformed candidate followed by a non-frame tail: no frame found.
+        assert_eq!(scan_decrqm_2026_response(b"\x1b[?2026;1$x hello"), None);
         // Split across chunks: incomplete tail returns None (keep waiting).
-        assert_eq!(scan_decrqm_2026_response(b"[?2026;1"), None);
+        assert_eq!(scan_decrqm_2026_response(b"\x1b[?2026;1"), None);
         // Last complete frame wins within one buffer.
         assert_eq!(
-            scan_decrqm_2026_response(b"[?2026;0$y [?2026;1$y"),
+            scan_decrqm_2026_response(b"\x1b[?2026;0$y \x1b[?2026;1$y"),
             Some(Dec2026ProbeResult::Supported)
         );
     }

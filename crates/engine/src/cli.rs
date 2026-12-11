@@ -1068,11 +1068,28 @@ fn is_telemetry_parent(token: &str) -> bool {
 
 /// Index (in `argv`) of the `telemetry`/`pasture` parent token, if present
 /// as a positional argument.
+///
+/// Scanning rules (error-path scoping only, never affects dispatch):
+/// - everything after a bare `--` is positional data, never a subcommand;
+/// - a flag without an inline `=value` may consume the next token as its
+///   value (e.g. `--cow telemetry`), so that token is skipped rather than
+///   mistaken for the subcommand. A boolean flag directly before the real
+///   subcommand therefore falls back to the generic help text — a safe
+///   false negative, never a wrong scope.
 fn telemetry_positional_index(argv: &[String]) -> Option<usize> {
-    argv.iter()
-        .skip(1)
-        .position(|arg| !arg.starts_with('-') && is_telemetry_parent(arg))
-        .map(|pos| pos + 1)
+    let mut i = 1;
+    while i < argv.len() {
+        let arg = &argv[i];
+        if arg == "--" {
+            return None;
+        }
+        if arg.starts_with('-') {
+            i += if arg.contains('=') { 1 } else { 2 };
+            continue;
+        }
+        return is_telemetry_parent(arg).then_some(i);
+    }
+    None
 }
 
 fn telemetry_help_text() -> String {
@@ -3946,5 +3963,41 @@ mod tests {
         let (a, _) = parse(&["forgum"]);
         let cfg = build_scene_config(&a).unwrap();
         assert_eq!(cfg.anisotropic_filtering, 16);
+    }
+}
+
+#[cfg(test)]
+mod telemetry_positional_index_tests {
+    use super::*;
+
+    fn idx(argv: &[&str]) -> Option<usize> {
+        let v: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+        telemetry_positional_index(&v)
+    }
+
+    #[test]
+    fn bare_telemetry_is_positional() {
+        assert_eq!(idx(&["forgum", "telemetry"]), Some(1));
+        assert_eq!(idx(&["forgum", "pasture", "--help"]), Some(1));
+    }
+
+    #[test]
+    fn flag_value_is_not_mistaken_for_subcommand() {
+        // `--cow telemetry`: `telemetry` is the flag's value, not the subcommand.
+        assert_eq!(idx(&["forgum", "--cow", "telemetry"]), None);
+        // Same via inline `=` form.
+        assert_eq!(idx(&["forgum", "--cow=telemetry"]), None);
+        // Value consumed, real subcommand later still found.
+        assert_eq!(idx(&["forgum", "--cow", "tux", "telemetry"]), Some(3));
+        assert_eq!(
+            idx(&["forgum", "--cow=tux", "telemetry", "report"]),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn tokens_after_double_dash_are_positional_data() {
+        assert_eq!(idx(&["forgum", "--", "telemetry"]), None);
+        assert_eq!(idx(&["forgum", "telemetry", "--", "report"]), Some(1));
     }
 }

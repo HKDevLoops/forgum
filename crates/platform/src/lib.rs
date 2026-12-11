@@ -123,9 +123,9 @@ pub use paths::{
     runtime_dir, ConfigPaths, ShellKind,
 };
 #[cfg(unix)]
-pub use platform_unix::{is_parent_shell_in_foreground, parent_pid};
+pub use platform_unix::{is_parent_shell_in_foreground, parent_pid, process_shares_terminal};
 #[cfg(windows)]
-pub use platform_windows::{is_parent_shell_in_foreground, parent_pid};
+pub use platform_windows::{is_parent_shell_in_foreground, parent_pid, process_shares_terminal};
 pub use protocol::{
     lookup_config_schema, ConfigFormat, ConfigSchemaField, KeybindingsConfig, RandomSetting,
     SceneConfig, FORGUM_CONFIG_SCHEMA,
@@ -322,8 +322,10 @@ pub fn open_in_system_viewer(target_path: &std::path::Path) -> std::io::Result<(
                 .arg(target_path)
                 .spawn()?;
         } else {
-            let status = std::process::Command::new("cmd")
-                .args(["/c", "start", ""])
+            // Avoid `cmd /c start`: cmd.exe re-parses the path and `&`/`|`
+            // would execute as a second command (CWE-78, I-01). explorer is
+            // spawned with argv only and opens the default file handler.
+            let status = std::process::Command::new("explorer")
                 .arg(target_path)
                 .spawn();
             if status.is_err() {

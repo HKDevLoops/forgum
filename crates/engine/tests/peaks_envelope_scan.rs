@@ -33,7 +33,11 @@ fn envelope_scan(style: MountainStyle) -> Vec<f32> {
 fn assert_envelope_sane(style_name: &str, h: &[f32], mountain_base_y: f32) {
     let max_allowed = (mountain_base_y * 0.38_f32).max(2.5);
     for (i, &v) in h.iter().enumerate() {
-        assert!(v.is_finite(), "{style_name}: non-finite height at x={}", i as f32 * 0.5);
+        assert!(
+            v.is_finite(),
+            "{style_name}: non-finite height at x={}",
+            i as f32 * 0.5
+        );
         assert!(
             (0.0..=max_allowed).contains(&v),
             "{style_name}: height out of bounds at x={}: {}",

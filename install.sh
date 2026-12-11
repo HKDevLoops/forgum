@@ -251,7 +251,7 @@ else
 fi
 echo -e "  \033[32m[✓] Distribution: ${DISTRO_NAME} [${ARCH}]\033[0m"
 if [ -n "$PACKAGE_MANAGER" ]; then
-  echo -e "  \033[32m[✓] Package Manager: ${PACKAGE_MANAGER} (${PM_CMD})\033[0m"
+  printf '  \033[32m[✓] Package Manager: %s (%s)\033[0m\n' "$PACKAGE_MANAGER" "$PM_CMD"
 else
   echo -e "  \033[33m[!] Package Manager: Standalone / Unrecognized\033[0m"
 fi
@@ -329,7 +329,13 @@ perform_uninstall() {
   for rc in "${rc_files[@]}"; do
     if [ -f "$rc" ]; then
       if grep -q -E 'forgum|>>> forgum' "$rc" 2>/dev/null; then
-        sed -i.bak '/# >>> forgum/,/# <<< forgum/d' "$rc" 2>/dev/null && rm -f "${rc}.bak" 2>/dev/null || true
+        if grep -q '# >>> forgum' "$rc" && grep -q '# <<< forgum' "$rc"; then
+          sed -i.bak '/# >>> forgum/,/# <<< forgum/d' "$rc" 2>/dev/null && rm -f "${rc}.bak" 2>/dev/null || true
+        else
+          # Unterminated marker block (interrupted install): delete only the
+          # dangling marker lines, never everything to EOF (I-09).
+          sed -i.bak '/# >>> forgum/d' "$rc" 2>/dev/null && rm -f "${rc}.bak" 2>/dev/null || true
+        fi
         echo -e "  \033[32m[✓]\033[0m Cleaned Forgum hooks and PATH from $rc"
       fi
     fi
@@ -587,9 +593,27 @@ elif command -v forgum >/dev/null 2>&1; then
   if [ "$ACTIVE_BIN" != "$BIN_PATH" ]; then
     EXISTING_PM="PATH Shadow"
     EXISTING_PATH="$ACTIVE_BIN"
-    EXISTING_UPDATE_CMD="rm -f \"$ACTIVE_BIN\""
+    # Display-only in the conflict menu (line below); removal is done with
+    # `rm -f -- "$EXISTING_PATH"` directly, never through `sh -c`.
+    EXISTING_UPDATE_CMD="rm -f $(printf '%q' "$ACTIVE_BIN")"
   fi
 fi
+
+# Execute the package-manager update. Dispatch on the fixed manager name
+# instead of `sh -c "$EXISTING_UPDATE_CMD"` so no string is ever re-parsed
+# by a shell (W-01: data stays data).
+run_existing_update() {
+  case "$EXISTING_PM" in
+    Homebrew) brew upgrade forgum ;;
+    Pacman) sudo pacman -S forgum ;;
+    Apt) sudo apt update && sudo apt install --only-upgrade forgum ;;
+    RPM) sudo rpm -U forgum ;;
+    Zypper) sudo zypper update forgum ;;
+    Nix) nix profile upgrade forgum ;;
+    Cargo) cargo install --force forgum ;;
+    *) echo "Unknown package manager: $EXISTING_PM" >&2; return 1 ;;
+  esac
+}
 
 # --- interactive conflict reconciliation menu -------------------------------
 if [ -n "$EXISTING_PM" ] && [ "$HEADLESS" -eq 0 ] && [ "$ASSUME_YES" -eq 0 ]; then
@@ -612,10 +636,10 @@ if [ -n "$EXISTING_PM" ] && [ "$HEADLESS" -eq 0 ] && [ "$ASSUME_YES" -eq 0 ]; th
     CHOICE="${USER_CHOICE:-2}"
     if [ "$CHOICE" = "1" ] && [ "$EXISTING_PM" != "PATH Shadow" ]; then
       echo -e "\033[32m>> Delegating update to ${EXISTING_PM}...\033[0m"
-      sh -c "$EXISTING_UPDATE_CMD"
+      run_existing_update
       exit 0
     elif [ "$CHOICE" = "1" ] && [ "$EXISTING_PM" = "PATH Shadow" ]; then
-      rm -f "$EXISTING_PATH" 2>/dev/null || run_elevated rm -f "$EXISTING_PATH" 2>/dev/null || true
+      rm -f -- "$EXISTING_PATH" 2>/dev/null || run_elevated rm -f -- "$EXISTING_PATH" 2>/dev/null || true
     fi
   else
     # Non-interactive / piped execution (curl ... | bash): automatically proceed with standalone upgrade
@@ -659,7 +683,7 @@ resolve_version() {
 
 VERSION="$(resolve_version)"
 TAG="v${VERSION}"
-echo -e "\033[36m>> Installing Forgum ${VERSION} (${CHANNEL} channel) from ${REPO} (${TAG})\033[0m"
+printf '\033[36m>> Installing Forgum %s (%s channel) from %s (%s)\033[0m\n' "$VERSION" "$CHANNEL" "$REPO" "$TAG"
 
 # --- target architecture & OS ----------------------------------------------
 case "$RAW_OS" in
@@ -732,7 +756,7 @@ if [ "$DOWNLOAD_OK" -eq 0 ]; then
     ARCHIVE=""
     for CANDIDATE in "${CANDIDATE_URLS[@]}"; do
       ASSET_NAME="$(basename "$CANDIDATE")"
-      echo -e "\033[36m>> Checking prebuilt release archive: ${ASSET_NAME}...\033[0m"
+      printf '\033[36m>> Checking prebuilt release archive: %s...\033[0m\n' "$ASSET_NAME"
       if command -v curl >/dev/null 2>&1; then
         if curl -fsSL -4 --connect-timeout 10 -H "User-Agent: forgum-install" "$CANDIDATE" -o "$TMP/$ASSET_NAME" 2>/dev/null; then
           if [ -s "$TMP/$ASSET_NAME" ]; then
@@ -749,42 +773,42 @@ if [ "$DOWNLOAD_OK" -eq 0 ]; then
         fi
       fi
 
-      # Cryptographic SHA-256 Checksum Verification
+      # Cryptographic SHA-256 Checksum Verification (fail closed)
       if [ "$DOWNLOAD_OK" -eq 1 ] && [ -n "$ARCHIVE" ]; then
         echo -e "\033[36m>> Verifying cryptographic SHA-256 checksum for ${ASSET_NAME}...\033[0m"
-        SHA_OK=0
+        if [ "${FORGUM_INSECURE_SKIP_VERIFY:-0}" = "1" ]; then
+          echo -e "  \033[33m[!] WARNING: checksum verification skipped (FORGUM_INSECURE_SKIP_VERIFY=1).\033[0m"
+          break
+        fi
         if command -v curl >/dev/null 2>&1; then
           curl -fsSL -4 --connect-timeout 5 -H "User-Agent: forgum-install" "${CANDIDATE}.sha256" -o "$TMP/${ASSET_NAME}.sha256" 2>/dev/null || true
         elif command -v wget >/dev/null 2>&1; then
           wget -q -4 --timeout=5 "${CANDIDATE}.sha256" -O "$TMP/${ASSET_NAME}.sha256" 2>/dev/null || true
         fi
-
-        if [ -s "$TMP/${ASSET_NAME}.sha256" ]; then
-          EXPECTED_SHA="$(awk '{print $1}' "$TMP/${ASSET_NAME}.sha256" | head -n1)"
-          ACTUAL_SHA=""
-          if command -v sha256sum >/dev/null 2>&1; then
-            ACTUAL_SHA="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
-          elif command -v shasum >/dev/null 2>&1; then
-            ACTUAL_SHA="$(shasum -a 256 "$ARCHIVE" | awk '{print $1}')"
-          fi
-
-          if [ -n "$ACTUAL_SHA" ] && [ -n "$EXPECTED_SHA" ]; then
-            if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
-              echo -e "\033[31m>> SECURITY ERROR: SHA-256 checksum mismatch for ${ASSET_NAME}!\033[0m"
-              echo -e "   Expected: ${EXPECTED_SHA}"
-              echo -e "   Computed: ${ACTUAL_SHA}"
-              echo -e "\033[31m>> Aborting installation of unverified archive to protect system integrity.\033[0m"
-              DOWNLOAD_OK=0
-              ARCHIVE=""
-              continue
-            else
-              echo -e "  \033[32m[✓] Cryptographic SHA-256 checksum verified: ${ACTUAL_SHA:0:16}...\033[0m"
-              SHA_OK=1
-            fi
-          fi
-        else
-          echo -e "  \033[90m[-] Notice: Remote .sha256 checksum file not found on upstream release server.\033[0m"
+        if [ ! -s "$TMP/${ASSET_NAME}.sha256" ]; then
+          echo -e "\033[31m>> SECURITY ERROR: no .sha256 sidecar available for ${ASSET_NAME}.\033[0m"
+          echo -e "\033[31m>> Refusing to install an unverified archive. Re-run with FORGUM_INSECURE_SKIP_VERIFY=1 to override.\033[0m"
+          exit 1
         fi
+        EXPECTED_SHA="$(awk '{print $1}' "$TMP/${ASSET_NAME}.sha256" | head -n1)"
+        ACTUAL_SHA=""
+        if command -v sha256sum >/dev/null 2>&1; then
+          ACTUAL_SHA="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+        elif command -v shasum >/dev/null 2>&1; then
+          ACTUAL_SHA="$(shasum -a 256 "$ARCHIVE" | awk '{print $1}')"
+        fi
+        if [ -z "$ACTUAL_SHA" ] || [ -z "$EXPECTED_SHA" ]; then
+          echo -e "\033[31m>> SECURITY ERROR: no SHA-256 tool (sha256sum/shasum) or empty checksum; refusing to install.\033[0m"
+          exit 1
+        fi
+        if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+          echo -e "\033[31m>> SECURITY ERROR: SHA-256 checksum mismatch for ${ASSET_NAME}!\033[0m"
+          echo -e "   Expected: ${EXPECTED_SHA}"
+          echo -e "   Computed: ${ACTUAL_SHA}"
+          echo -e "\033[31m>> Aborting installation of unverified archive to protect system integrity.\033[0m"
+          exit 1
+        fi
+        echo -e "  \033[32m[✓] Cryptographic SHA-256 checksum verified: ${ACTUAL_SHA:0:16}...\033[0m"
         break
       fi
     done
@@ -864,13 +888,19 @@ fi
 case ":$PATH:" in
   *":$INSTALL_DIR:"*) ;;
   *)
-    echo -e "\033[32m>> Adding $INSTALL_DIR to PATH...\033[0m"
-    PATH_BLOCK="# >>> forgum path >>>\nexport PATH=\"${INSTALL_DIR}:\$PATH\"\n# <<< forgum path <<<"
+    printf '\033[32m>> Adding %s to PATH...\033[0m\n' "$INSTALL_DIR"
+    # W-02: shell-quote the directory and keep escapes in the format string
+    # only. Single-quoting via `printf %q` prevents a path containing `"`,
+    # `$`, backticks or newlines from injecting commands into rc files.
+    QUOTED_INSTALL_DIR="$(printf '%q' "$INSTALL_DIR")"
+    PATH_BLOCK="# >>> forgum path >>>
+export PATH=${QUOTED_INSTALL_DIR}:\"\$PATH\"
+# <<< forgum path <<<"
     for rc in "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.bash_profile" "$HOME/.profile"; do
       if [ -f "$rc" ]; then
         if ! grep -q "forgum path" "$rc"; then
-          printf "\n%b\n" "$PATH_BLOCK" >> "$rc"
-          echo -e "\033[32m>> Added PATH export to $rc\033[0m"
+          printf "\n%s\n" "$PATH_BLOCK" >> "$rc"
+          printf '\033[32m>> Added PATH export to %s\033[0m\n' "$rc"
         fi
       fi
     done
@@ -881,18 +911,24 @@ esac
 RECEIPT_DIR="$HOME/.config/forgum"
 mkdir -p "$RECEIPT_DIR"
 NOW_TS="$(date +%s 2>/dev/null || echo 0)"
+# I-01: escape values before embedding them in JSON - a quote in an env- or
+# CLI-derived value must not be able to reshape the receipt (it selects the
+# update path when read back).
+json_escape() {
+  printf '%s' "$1" | sed -e 's/[\\"]/\\&/g' -e 's/\t/\\t/g' | tr -d '\r\n'
+}
 cat > "$RECEIPT_DIR/install_receipt.json" <<EOF
 {
   "installer_source": "standalone",
-  "channel": "${CHANNEL}",
-  "version": "${VERSION}",
-  "bin_path": "${BIN_PATH}",
+  "channel": "$(json_escape "${CHANNEL}")",
+  "version": "$(json_escape "${VERSION}")",
+  "bin_path": "$(json_escape "${BIN_PATH}")",
   "installed_at": ${NOW_TS},
-  "platform": "${RAW_OS}",
-  "arch": "${ARCH}",
+  "platform": "$(json_escape "${RAW_OS}")",
+  "arch": "$(json_escape "${ARCH}")",
   "is_wsl": ${IS_WSL},
-  "distro": "${DISTRO_ID}",
-  "package_manager": "${PACKAGE_MANAGER}",
+  "distro": "$(json_escape "${DISTRO_ID}")",
+  "package_manager": "$(json_escape "${PACKAGE_MANAGER}")",
   "auto_update": true
 }
 EOF

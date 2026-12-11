@@ -328,23 +328,7 @@ impl InstallerWizard {
                     .completions_script_path()
                     .and_then(|cp| sh.shell_source_command(&cp))
                     .unwrap_or_default();
-                let hook_cmd = match sh {
-                    Shell::Bash => "eval \"$(forgum init bash)\"",
-                    Shell::Zsh => "eval \"$(forgum init zsh)\"",
-                    Shell::Fish => "forgum init fish | source",
-                    Shell::Pwsh => "Invoke-Expression (&forgum init pwsh)",
-                    Shell::PowerShell => "Invoke-Expression (&forgum init powershell)",
-                    Shell::Nushell => "forgum init nu | save -f ~/.config/forgum/init.nu\nsource ~/.config/forgum/init.nu",
-                    Shell::Elvish => "eval (forgum init elvish)",
-                    Shell::Xonsh => "exec($(forgum init xonsh))",
-                    Shell::Tcsh => "eval `forgum init tcsh`",
-                    Shell::Ksh => "eval \"$(forgum init ksh)\"",
-                    Shell::Ion => "eval $(forgum init ion)",
-                    Shell::Oil => "eval \"$(forgum init oil)\"",
-                    Shell::Yash => "eval \"$(forgum init yash)\"",
-                    Shell::Cmd => "call forgum init cmd",
-                    _ => "forgum init",
-                };
+                let hook_cmd = sh.init_hook_command();
 
                 let block = format!(
                     "# >>> forgum >>>\n# Completions canonically stored in ~/.config/forgum/completions/\n{comp_cmd}\n{hook_cmd}\n# <<< forgum <<<\n"

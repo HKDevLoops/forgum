@@ -64,6 +64,15 @@ pub struct UninstallReport {
     pub errors: Vec<String>,
 }
 
+/// CWE-150: every log/error string may embed env-derived paths and
+/// OS error text. Neutralize control chars and collapse newlines so
+/// reporters (CLI runner, TUI wizard) can never be line-forged or
+/// OSC-injected by a hostile path/name.
+fn sanitize_report_line(s: impl Into<String>) -> String {
+    crate::encoding::strip_ansi_and_controls(&s.into())
+        .replace(['\n', '\r', '\u{2028}', '\u{2029}'], " ")
+}
+
 /// P-7: recursively delete `dir` only if it is a real directory (never a
 /// symlink — `remove_dir_all` on a symlink/junction must not be reached,
 /// and a symlinked leaf is refused + reported instead). `expected_leaf`,
@@ -205,16 +214,8 @@ pub fn perform_uninstallation(mode: UninstallMode) -> UninstallReport {
         logs.push("Soft mode active: preserved configuration in ~/.config/forgum/".to_string());
     }
 
-    // CWE-150: every log/error string may embed env-derived paths and
-    // OS error text. Neutralize control chars and collapse newlines so
-    // reporters (CLI runner, TUI wizard) can never be line-forged or
-    // OSC-injected by a hostile path/name.
-    let sanitize = |s: String| -> String {
-        crate::encoding::strip_ansi_and_controls(&s)
-            .replace(['\n', '\r', '\u{2028}', '\u{2029}'], " ")
-    };
-    let logs = logs.into_iter().map(sanitize).collect();
-    let errors = errors.into_iter().map(sanitize).collect();
+    let logs = logs.into_iter().map(sanitize_report_line).collect();
+    let errors = errors.into_iter().map(sanitize_report_line).collect();
     UninstallReport {
         mode,
         shells_cleaned,
@@ -413,6 +414,33 @@ fn remove_binaries(logs: &mut Vec<String>, errors: &mut Vec<String>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sanitize_report_line_strips_injection_and_collapses_newlines() {
+        // OSC 52 clipboard write + CSI + BEL + CRLF + Unicode line separators:
+        // none may survive into a report line.
+        let poisoned = "removed C:\\temp\\\x1b]52;c;aGF2Zg==\x07evil\x1b[31m.log\r\nfake-log-line\u{2028}forged\u{2029}tail";
+        let out = sanitize_report_line(poisoned.to_string());
+        assert!(!out.contains('\x1b'), "escape bytes leaked: {out:?}");
+        assert!(!out.contains('\x07'), "BEL leaked: {out:?}");
+        assert!(
+            !out.contains('\n') && !out.contains('\r'),
+            "newlines leaked: {out:?}"
+        );
+        assert!(
+            !out.contains('\u{2028}') && !out.contains('\u{2029}'),
+            "unicode line sep leaked: {out:?}"
+        );
+        // The visible payload text may remain, but on ONE physical line.
+        assert!(out.contains("fake-log-line"));
+    }
+
+    #[test]
+    fn sanitize_report_line_plain_text_unchanged() {
+        let plain = "Removed completions for bash (path C:\\Users\\haris\\.config\\forgum)";
+        assert_eq!(sanitize_report_line(plain.to_string()), plain);
+        assert_eq!(sanitize_report_line(String::new()), "");
+    }
 
     #[test]
     fn mode_descriptions() {
