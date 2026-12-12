@@ -964,8 +964,10 @@ impl Effect for FloatEffect {
 
         // Compute continuous vertical bob offset in terminal rows.
         // Amplitude is amp.float * 2 rows (max +/-1 row by default with amp.float=0.3).
-        let bob_raw =
-            (time * self.speed * std::f32::consts::TAU + self.phase).sin() * self.amp.float * 2.0;
+        // At least one whole row: the default amplitude (0.1 -> 0.2 cells)
+        // rounds to zero and leaves small mascots completely static.
+        let bob_cells = (self.amp.float * 2.0).max(1.0);
+        let bob_raw = (time * self.speed * std::f32::consts::TAU + self.phase).sin() * bob_cells;
         let bob_offset: i32 = bob_raw.round() as i32;
 
         let x_off = self.body.screen_x_interpolated(alpha);
@@ -1891,7 +1893,12 @@ impl Effect for ParticlesEffect {
             self.spawn_timer -= interval;
             let palette = color::parse_palette(&self.dna.particles.palette);
             let spawn_x = (self.mouth_pos.1 as f32).min(cols.saturating_sub(1) as f32);
-            let spawn_y = (self.mouth_pos.0 as f32).min(rows.saturating_sub(1) as f32);
+            // Keep the emitter below the mascot cutoff: particles rendered
+            // above `cow_start_line` are hidden, so a mouth on the top line
+            // would produce an invisible (stagnant) plume.
+            let max_y = rows.saturating_sub(1);
+            let min_y = (self.cow_start_line + 2).min(max_y);
+            let spawn_y = (self.mouth_pos.0.max(min_y)).min(max_y) as f32;
             spawn_for_type(
                 &mut self.pool,
                 self.dna.particles.r#type,
@@ -2213,7 +2220,9 @@ impl FlyEffect {
 
     fn render_nyan(&self, fb: &mut FrameBuffer, time: f32) {
         let wave_phase = ((time * 12.0) as usize) % 2;
-        let bob_y = ((time * 7.0).sin() * 0.6) as i32;
+        // Round a full-cell amplitude: `0.6 as i32` is 0, so the old bob
+        // never moved at all.
+        let bob_y = ((time * 7.0).sin()).round() as i32;
 
         let mut y = 0usize;
         for_each_line(&self.cow_text, &self.line_offsets, |line| {
@@ -2365,6 +2374,9 @@ impl Effect for FlyEffect {
 
         let x_off = self.body.screen_x_interpolated(alpha);
         let sub_x = self.body.subcell_offset_x(alpha);
+        // Hovering bob: FlyEffect's body has zero velocity, so without this
+        // mascots with no wing glyphs or eye landmarks never changed a cell.
+        let bob_y = ((time * 5.0).sin()).round() as i32;
 
         // Bubble viewport clamp: same right-edge guarantee as WalkEffect.
         let bubble_w = bubble_block_width(&self.cow_text, self.cow_start_line);
@@ -2419,14 +2431,16 @@ impl Effect for FlyEffect {
                         Color::WHITE,
                         '-',
                     );
-                    draw_char_with_hull_subpixel(fb, uxi, y, x, hull, '-', cell_fg, sub_x);
+                    let yi =
+                        (y as i32 + bob_y).clamp(0, fb.height.saturating_sub(1) as i32) as usize;
+                    draw_char_with_hull_subpixel(fb, uxi, yi, x, hull, '-', cell_fg, sub_x);
                     if !is_landmark && chars_iter.peek().copied() == Some(ch) {
                         let _ = chars_iter.next();
                         if uxi + 1 < fb.width {
                             draw_char_with_hull_subpixel(
                                 fb,
                                 uxi + 1,
-                                y,
+                                yi,
                                 x + 1,
                                 hull,
                                 '-',
@@ -2453,7 +2467,8 @@ impl Effect for FlyEffect {
                     ch,
                 )
                 .scale_luminance(wing_mult);
-                draw_char_with_hull_subpixel(fb, uxi, y, x, hull, ch, cell_fg, sub_x);
+                let yi = (y as i32 + bob_y).clamp(0, fb.height.saturating_sub(1) as i32) as usize;
+                draw_char_with_hull_subpixel(fb, uxi, yi, x, hull, ch, cell_fg, sub_x);
                 x += 1;
             }
             y += 1;
@@ -4799,10 +4814,9 @@ mod tests {
     }
 
     #[test]
-    fn fly_remains_stationary_at_stagnant_position() {
+    fn fly_hovers_with_bounded_bob() {
         let dna = CowDna::default();
         let mut effect = FlyEffect::new(COW.to_string(), &dna, 0, "static".to_string());
-        let mut fb = FrameBuffer::new(80, 24);
 
         assert_eq!(effect.body.screen_x(), 0);
 
@@ -4810,13 +4824,23 @@ mod tests {
         assert_eq!(
             effect.body.screen_x(),
             0,
-            "fly must remain stationary at stagnant position"
+            "fly must stay horizontally anchored"
         );
 
-        effect.render(&mut fb, 1.0);
-        fb.swap();
-
-        assert_eq!(fb.get(2, 0).ch, '^');
+        // The hover bob is at most one row: the wing glyph must stay visible
+        // in rows 0..=1 and never wander further.
+        for t in [0.0_f32, 0.5, 1.0, 1.5] {
+            let mut fb = FrameBuffer::new(80, 24);
+            effect.render(&mut fb, t);
+            fb.swap();
+            let found = (0..=1).find_map(|y| {
+                (0..fb.width)
+                    .find(|&x| fb.get(x, y).ch == '^')
+                    .map(|x| (x, y))
+            });
+            let (_, y) = found.unwrap_or_else(|| panic!("wing glyph missing at t={t}"));
+            assert!(y <= 1, "hover bob exceeded one row at t={t}: y={y}");
+        }
     }
 
     // ── GlitchEffect ──────────────────────────────────────────────
@@ -4892,12 +4916,22 @@ mod tests {
         fb1.swap();
         e2.render(&mut fb2, 0.15);
         fb2.swap();
-        // Authentic ASCII art '^' is strictly preserved (never mutated to 'v')
-        assert_eq!(fb1.get(2, 0).ch, '^');
-        assert_eq!(fb2.get(2, 0).ch, '^');
+        // Authentic ASCII art '^' is strictly preserved (never mutated to 'v').
+        // The hover bob may place it on row 0 or 1.
+        let caret = |fb: &FrameBuffer| {
+            (0..=1)
+                .find_map(|y| {
+                    (0..fb.width)
+                        .find(|&x| fb.get(x, y).ch == '^')
+                        .map(|x| (x, y))
+                })
+                .expect("wing glyph '^' must be preserved")
+        };
+        let p1 = caret(&fb1);
+        let p2 = caret(&fb2);
         assert_ne!(
-            fb1.get(2, 0).fg,
-            fb2.get(2, 0).fg,
+            fb1.get(p1.0, p1.1).fg,
+            fb2.get(p2.0, p2.1).fg,
             "wing flap must modulate luminance without mutating ASCII art"
         );
     }

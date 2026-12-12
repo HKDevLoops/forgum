@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sway clamps its per-line offset to the line's leading indentation, so the mascot's left edge is never clipped on the negative half of the pendulum.
 - End-to-end tests isolate `FORGUM_RUNTIME`/`FORGUM_LOG`, eliminating intermittent failures from parallel `forgum` children contending for the real pane lock.
 - The TUI unit test for the config-directory action no longer launches the real desktop file manager; path resolution and both status outcomes are tested directly.
+- Full mascot × animation audit (`crates/engine/tests/mascot_animation_audit.rs`, 132 mascots × 18 effect types): fixed Fly's bob truncating to zero, Float's default bob rounding to zero, invisible Pulse particles, particle emitters culled above the mascot cutoff, and confirmed every case now produces a changing frame without content collapse.
+- Serialized the golden-visual writer and regression reader so parallel test threads cannot read a golden hash mid-update.
 
 ---
 

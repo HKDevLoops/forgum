@@ -200,8 +200,14 @@ h1 { color: #ff8800; }
 
 // ── The visual render test ─────────────────────────────────────────
 
+// `render_all_cows_to_png` writes golden hashes that the regression test
+// reads. Cargo runs tests in this binary in parallel, so without this lock
+// the regression intermittently reads a golden mid-update.
+static GOLDEN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn render_all_cows_to_png() {
+    let _golden = GOLDEN_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let dd = data_dir();
     let out = output_dir();
 
@@ -312,6 +318,7 @@ fn render_all_cows_to_png() {
 
 #[test]
 fn golden_visual_regression_deterministic_cows() {
+    let _golden = GOLDEN_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let dd = data_dir();
     let out = output_dir();
     let golden_dir = out.join("golden");

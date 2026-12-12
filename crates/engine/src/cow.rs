@@ -1281,6 +1281,88 @@ pub fn str_display_width(s: &str) -> usize {
     stripped.chars().map(char_display_width).sum()
 }
 
+/// A single terminal display cell of an ASCII-art line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DisplayCell {
+    /// Zero-based terminal column.
+    pub column: usize,
+    /// The glyph occupying this cell.
+    pub ch: char,
+    /// Terminal columns consumed: 1 for ordinary glyphs, 2 for wide ones.
+    pub width: usize,
+}
+
+/// Iterate `line` by terminal display column.
+///
+/// This is the width-aware counterpart of `line.chars().enumerate()`: a wide
+/// glyph advances the column by 2, so callers never place the next glyph on
+/// top of its second half.
+///
+/// Zero-width marks (combining accents, variation selectors) are skipped
+/// because a [`crate::framebuffer::Cell`] stores a single `char`; callers that
+/// need grapheme clusters must precompose them.
+pub fn display_cells(line: &str) -> impl Iterator<Item = DisplayCell> + '_ {
+    let mut column = 0usize;
+    line.chars().filter_map(move |ch| {
+        let width = char_display_width(ch);
+        if width == 0 {
+            return None;
+        }
+        let cell = DisplayCell { column, ch, width };
+        column = column.saturating_add(width);
+        Some(cell)
+    })
+}
+
+/// Best single-cell replacement for a wide glyph.
+///
+/// Katakana uses their halfwidth forms; fullwidth ASCII folds back to ASCII.
+/// Anything unmapped becomes `?`, which is the documented lossy fallback.
+pub fn narrow_glyph(ch: char) -> char {
+    let u = ch as u32;
+    // Fullwidth ASCII variants (！ .. ～) -> ASCII.
+    if (0xFF01..=0xFF5E).contains(&u) {
+        return char::from_u32(u - 0xFEE0).unwrap_or('?');
+    }
+    match ch {
+        '\u{3000}' => ' ',
+        'ツ' => 'ﾂ',
+        'コ' => 'ｺ',
+        'シ' => 'ｼ',
+        'イ' => 'ｲ',
+        'フ' => 'ﾌ',
+        'ラ' => 'ﾗ',
+        'ノ' => 'ﾉ',
+        'ー' => 'ｰ',
+        'ヽ' => 'ﾉ',
+        'ゝ' => 'ｼ',
+        'し' => 'ｼ',
+        'え' => 'ｴ',
+        'び' => 'ﾋ',
+        'ィ' => 'ｨ',
+        '、' => ',',
+        '彡' => 'ﾐ',
+        '｀' => '`',
+        '￣' => '~',
+        _ => '?',
+    }
+}
+
+/// Enforce the engine's single-cell contract: every returned char occupies
+/// exactly one terminal column. Wide glyphs are replaced by
+/// [`narrow_glyph`]; zero-width marks are dropped.
+pub fn single_cell_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match char_display_width(ch) {
+            0 => {}
+            1 => out.push(ch),
+            _ => out.push(narrow_glyph(ch)),
+        }
+    }
+    out
+}
+
 /// Wrap text to a maximum line width, breaking words if necessary.
 ///
 /// S-3: this is a public helper whose output is emitted verbatim, so it
@@ -2277,6 +2359,47 @@ mod tests {
         let (expanded_pl, marks_pl) = expand_cow_with_landmarks(template_pl, "@@", " ", "\\");
         assert!(expanded_pl.contains("@@"));
         assert_eq!(marks_pl.len(), 2);
+    }
+
+    #[test]
+    fn display_cells_advances_by_glyph_width() {
+        let cells: Vec<DisplayCell> = display_cells("aツb").collect();
+        assert_eq!(
+            cells,
+            vec![
+                DisplayCell {
+                    column: 0,
+                    ch: 'a',
+                    width: 1
+                },
+                DisplayCell {
+                    column: 1,
+                    ch: 'ツ',
+                    width: 2
+                },
+                DisplayCell {
+                    column: 3,
+                    ch: 'b',
+                    width: 1
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn single_cell_text_enforces_one_column_per_char() {
+        for input in ["ツ", "（／）", "abc", "彡", "漢", "e\u{301}"] {
+            let out = single_cell_text(input);
+            assert!(
+                out.chars().all(|c| char_display_width(c) == 1),
+                "{input:?} -> {out:?} must be single-cell"
+            );
+        }
+        assert_eq!(single_cell_text("ツ"), "ﾂ");
+        assert_eq!(single_cell_text("（／）"), "(/)");
+        assert_eq!(single_cell_text("漢"), "?");
+        // Zero-width marks are dropped, not allowed to desync the grid.
+        assert_eq!(single_cell_text("e\u{301}"), "e");
     }
 
     #[test]

@@ -410,6 +410,27 @@ pub fn spawn_zzz(pool: &mut ParticlePool, x: f32, y: f32, time: f32) {
     });
 }
 
+/// Spawn pulse particles (radiant ring around the mascot).
+/// Previously `Pulse` emitted nothing, so `--effect particles` was stagnant
+/// for every mascot whose DNA uses the Pulse particle type.
+pub fn spawn_pulse(pool: &mut ParticlePool, x: f32, y: f32, time: f32) {
+    let glyphs = ['*', 'o', '.', '+'];
+    let glyph = glyphs[(next_u64() as usize) % glyphs.len()];
+    let angle = rand_range(0.0, std::f32::consts::TAU);
+    let radius = rand_range(1.0, 3.5);
+    let shimmer = 0.5 + 0.5 * (time * 4.0).sin();
+    let _ = pool.spawn(Particle {
+        x: x + angle.cos() * radius,
+        y: y + angle.sin() * radius,
+        vx: angle.cos() * 0.7,
+        vy: angle.sin() * 0.7,
+        life: 0.35 + shimmer * 0.35,
+        max_life: 0.7,
+        ch: glyph,
+        color: Color::rgb(120, 220, 255),
+    });
+}
+
 /// Spawn glitch particles (skeletons, doge).
 pub fn spawn_glitch(pool: &mut ParticlePool, _x: f32, _y: f32, width: usize, height: usize) {
     let glyphs = ['0', '1', '#', '@', '%', '=', '$'];
@@ -446,7 +467,7 @@ pub fn spawn_for_type(
         ParticleType::Stars => spawn_stars(pool, x, y, time),
         ParticleType::Zzz => spawn_zzz(pool, x, y, time),
         ParticleType::Glitch => spawn_glitch(pool, x, y, width, height),
-        ParticleType::Pulse => { /* No particles for pulse - it colors text */ }
+        ParticleType::Pulse => spawn_pulse(pool, x, y, time),
     }
 }
 
@@ -772,7 +793,7 @@ mod tests {
     }
 
     #[test]
-    fn spawn_pulse_type_adds_no_particles() {
+    fn spawn_pulse_type_adds_radiant_particles() {
         let mut pool = ParticlePool::new();
         let empty: &[(u8, u8, u8)] = &[];
         spawn_for_type(
@@ -787,8 +808,8 @@ mod tests {
         );
         assert_eq!(
             pool.active_count(),
-            0,
-            "Pulse type should not spawn particles"
+            1,
+            "Pulse type must emit a visible particle instead of nothing"
         );
     }
 
