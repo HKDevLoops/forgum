@@ -40,6 +40,18 @@ pub fn shell_escape_arg(shell: Shell, arg: &str) -> String {
         Shell::Cmd => {
             format!("\"{}\"", arg.replace('"', "\"\""))
         }
+        Shell::Tcsh => {
+            // csh history expansion (!) applies even inside single quotes:
+            // use a double-quoted string and escape every expansion trigger.
+            format!(
+                "\"{}\"",
+                arg.replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+                    .replace('$', "\\$")
+                    .replace('`', "\\`")
+                    .replace('!', "\\!")
+            )
+        }
         _ => {
             format!("'{}'", arg.replace('\'', "'\\''"))
         }
@@ -318,8 +330,9 @@ forgum-init() {{
 __forgum_exit() {{
   local state="$__FORGUM_RUNTIME/daemon.json"
   if [ -f "$state" ]; then
-    local pid; pid=$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' "$state" 2>/dev/null)
-    [ -n "$pid" ] && kill "$pid" 2>/dev/null
+    # Never kill a raw PID from mutable state: `forgum stop` validates the
+    # process identity before signalling (T06).
+    "$__FORGUM_ENGINE" stop >/dev/null 2>&1
     rm -f "$state"
   fi
   printf '\x1b[r\x1b[?25h\x1b[0m'
@@ -358,10 +371,8 @@ __forgum_preexec() {{
   if [ -f "$state" ]; then
     local rows; rows=$(sed -n 's/.*"ob_y1"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' "$state" 2>/dev/null)
     if [ "${{rows:-0}}" -eq 0 ]; then
-      local pid; pid=$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' "$state" 2>/dev/null)
-      if [ -n "$pid" ]; then
-        kill "$pid" 2>/dev/null
-      fi
+      # Identity-validated shutdown instead of killing a raw PID (T06).
+      "$__FORGUM_ENGINE" stop >/dev/null 2>&1
       rm -f "$state"
       printf '\x1b7\x1b[r\x1b8'
     fi
@@ -501,7 +512,7 @@ TRAPEXIT() {{
   local state="$__FORGUM_RUNTIME/daemon.json"
   if [ -f "$state" ]; then
     local pid; pid=$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' "$state" 2>/dev/null)
-    [ -n "$pid" ] && kill "$pid" 2>/dev/null
+    "$__FORGUM_ENGINE" stop >/dev/null 2>&1
     rm -f "$state"
   fi
   printf '\x1b[r\x1b[?25h\x1b[0m'
@@ -574,10 +585,8 @@ __forgum_preexec() {{
   if [ -f "$state" ]; then
     local rows; rows=$(sed -n 's/.*"ob_y1"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' "$state" 2>/dev/null)
     if [ "${{rows:-0}}" -eq 0 ]; then
-      local pid; pid=$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' "$state" 2>/dev/null)
-      if [ -n "$pid" ]; then
-        kill "$pid" 2>/dev/null
-      fi
+      # Identity-validated shutdown instead of killing a raw PID (T06).
+      "$__FORGUM_ENGINE" stop >/dev/null 2>&1
       rm -f "$state"
       printf '\x1b7\x1b[r\x1b8'
     fi
@@ -669,10 +678,8 @@ end
 function __forgum_exit --on-event fish_exit
     set -l state $__forgum_runtime/daemon.json
     if test -f $state
-        set -l pid (sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' $state 2>/dev/null)
-        if test -n "$pid"
-            kill $pid 2>/dev/null
-        end
+        # Identity-validated shutdown instead of killing a raw PID (T06).
+        $__forgum_engine stop >/dev/null 2>&1
         rm -f $state
     end
     printf '\x1b[r\x1b[?25h\x1b[0m'
@@ -705,10 +712,8 @@ function __forgum_preexec --on-event fish_preexec
         set -l rows (sed -n 's/.*"ob_y1"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' $state 2>/dev/null)
         test -z "$rows"; and set rows 0
         if test "$rows" -eq 0
-            set -l pid (sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' $state 2>/dev/null)
-            if test -n "$pid"
-                kill $pid 2>/dev/null
-            end
+            # Identity-validated shutdown instead of killing a raw PID (T06).
+            $__forgum_engine stop >/dev/null 2>&1
             rm -f $state
             printf '\x1b7\x1b[r\x1b8'
         end
@@ -838,7 +843,7 @@ Register-EngineEvent -SourceIdentifier ([System.Management.Automation.PsEngineEv
     if (Test-Path $state) {{
         try {{
             $info = Get-Content $state -Raw | ConvertFrom-Json
-            if ($info.pid) {{ Stop-Process -Id $info.pid -Force -EA SilentlyContinue }}
+            if ($info.pid) {{ & $__ForgumEngine stop 2>$null | Out-Null }}
             Remove-Item $state -Force -EA SilentlyContinue
         }} catch {{ }}
     }}
@@ -886,7 +891,7 @@ if (Get-Command Set-PSReadLineKeyHandler -EA SilentlyContinue) {{
                 try {{
                     $info = Get-Content $state -Raw | ConvertFrom-Json
                     if ($info.pid -and (-not $info.ob_y1 -or [int]$info.ob_y1 -eq 0)) {{
-                        Stop-Process -Id $info.pid -Force -EA SilentlyContinue
+                        & $__ForgumEngine stop 2>$null | Out-Null
                         Remove-Item $state -Force -EA SilentlyContinue
                         [Console]::Write("$esc[r")
                     }}
@@ -993,7 +998,13 @@ doskey forgum="%_FORGUM_ENGINE%" $*
 doskey forgum-init="%_FORGUM_ENGINE%" init $*
 doskey cls=cls ^& "%_FORGUM_ENGINE%" render --banner
 prompt $_FORGUM_OLD_PROMPT$G & "%_FORGUM_ENGINE%" sweep
-if not defined CI if not defined NO_COLOR if not defined FORGUM_REDUCED_MOTION "%_FORGUM_ENGINE%" render --banner 2>nul
+rem Startup safety: no banner in CI / non-TTY / NO_COLOR / reduced-motion shells.
+set "_FORGUM_SKIP="
+if defined CI set "_FORGUM_SKIP=1"
+if defined NO_COLOR set "_FORGUM_SKIP=1"
+if defined FORGUM_REDUCED_MOTION set "_FORGUM_SKIP=1"
+timeout /t 0 /nobreak >nul 2>&1 || set "_FORGUM_SKIP=1"
+if not defined _FORGUM_SKIP "%_FORGUM_ENGINE%" render --banner 2>nul
 rem <<< forgum <<<
 "#
     )
@@ -1070,7 +1081,7 @@ Register-EngineEvent -SourceIdentifier ([System.Management.Automation.PsEngineEv
     if (Test-Path $state) {{
         try {{
             $info = Get-Content $state -Raw | ConvertFrom-Json
-            if ($info.pid) {{ Stop-Process -Id $info.pid -Force -EA SilentlyContinue }}
+            if ($info.pid) {{ & $__ForgumEngine stop 2>$null | Out-Null }}
             Remove-Item $state -Force -EA SilentlyContinue
         }} catch {{ }}
     }}
@@ -1118,7 +1129,7 @@ if (Get-Command Set-PSReadLineKeyHandler -EA SilentlyContinue) {{
                 try {{
                     $info = Get-Content $state -Raw | ConvertFrom-Json
                     if ($info.pid -and (-not $info.ob_y1 -or [int]$info.ob_y1 -eq 0)) {{
-                        Stop-Process -Id $info.pid -Force -EA SilentlyContinue
+                        & $__ForgumEngine stop 2>$null | Out-Null
                         Remove-Item $state -Force -EA SilentlyContinue
                         [Console]::Write("$esc[r")
                     }}
@@ -1863,16 +1874,72 @@ mod tests {
             );
             assert!(hook.contains("$__ForgumSkip"), "{shell} missing skip flag");
         }
-        // cmd (no TTY test exists in batch; CI/NO_COLOR/reduced-motion env gates)
+        // cmd (batch has no direct TTY test; `timeout /t 0` fails when stdin
+        // is redirected, plus CI/NO_COLOR/reduced-motion env gates)
         let hook = generate_hook(Shell::Cmd, "C:\\forgum.exe");
-        assert!(hook.contains("if not defined CI"), "cmd missing CI guard");
         assert!(
-            hook.contains("if not defined NO_COLOR"),
+            hook.contains("if defined CI set \"_FORGUM_SKIP=1\""),
+            "cmd missing CI guard"
+        );
+        assert!(
+            hook.contains("if defined NO_COLOR set \"_FORGUM_SKIP=1\""),
             "cmd missing NO_COLOR guard"
         );
         assert!(
-            hook.contains("if not defined FORGUM_REDUCED_MOTION"),
+            hook.contains("if defined FORGUM_REDUCED_MOTION set \"_FORGUM_SKIP=1\""),
             "cmd missing reduced-motion guard"
+        );
+        assert!(
+            hook.contains("timeout /t 0 /nobreak"),
+            "cmd missing non-TTY guard"
+        );
+        assert!(
+            hook.contains("if not defined _FORGUM_SKIP"),
+            "cmd missing skip flag gate"
+        );
+    }
+
+    #[test]
+    fn cleanup_hooks_never_kill_raw_daemon_pids() {
+        // T06: daemon.json is mutable state; hooks must route shutdown through
+        // `forgum stop`, which validates the process identity first.
+        for shell in [
+            Shell::Bash,
+            Shell::Zsh,
+            Shell::Fish,
+            Shell::Pwsh,
+            Shell::PowerShell,
+        ] {
+            let hook = generate_hook(shell, "/usr/bin/forgum");
+            for raw_kill in ["kill $pid", "kill \"$pid\"", "Stop-Process -Id $info.pid"] {
+                assert!(
+                    !hook.contains(raw_kill),
+                    "{shell} still kills a raw daemon PID via {raw_kill:?}"
+                );
+            }
+            assert!(
+                hook.contains(" stop"),
+                "{shell} cleanup must call the identity-validated stop command"
+            );
+        }
+    }
+
+    #[test]
+    fn tcsh_render_args_are_history_safe() {
+        // T10: csh expands `!` even inside single quotes, so render args such
+        // as `!!` must be escaped, never embedded verbatim.
+        let hook = generate_hook_with_args(
+            Shell::Tcsh,
+            "/usr/bin/forgum",
+            &["--eyes".to_string(), "!!".to_string()],
+        );
+        assert!(
+            !hook.contains("'!!'") && !hook.contains(" !!") && !hook.contains("\"!!\""),
+            "tcsh render args leave history expansion active: {hook}"
+        );
+        assert!(
+            hook.contains("\\!\\!"),
+            "tcsh render args must escape `!`: {hook}"
         );
     }
 

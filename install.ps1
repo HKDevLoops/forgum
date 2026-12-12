@@ -468,61 +468,75 @@ if (-not $localInstalled) {
         foreach ($candidate in $candidateUrls) {
             $candidateName = [System.IO.Path]::GetFileName($candidate)
             Write-Host ">> Checking prebuilt release archive: $candidateName..." -ForegroundColor Cyan
+            $downloadOk = $false
             try {
                 Invoke-WebRequest -Uri $candidate -OutFile $zipPath -UseBasicParsing -Headers @{ 'User-Agent' = 'forgum-install' } -TimeoutSec 15 -ErrorAction Stop
-                if ((Test-Path -LiteralPath $zipPath) -and (Get-Item -LiteralPath $zipPath).Length -gt 0) {
-                    $downloadOk = $true
+            } catch {
+                continue
+            }
+            if (-not (Test-Path -LiteralPath $zipPath) -or (Get-Item -LiteralPath $zipPath).Length -le 0) {
+                continue
+            }
 
-                    # Cryptographic SHA-256 Checksum Verification (fail closed)
-                    if ($env:FORGUM_INSECURE_SKIP_VERIFY -eq '1') {
-                        Write-Host "  [!] WARNING: checksum verification skipped (FORGUM_INSECURE_SKIP_VERIFY=1)." -ForegroundColor Yellow
-                        break
-                    }
-                    Write-Host ">> Verifying cryptographic SHA-256 checksum for $candidateName..." -ForegroundColor Cyan
-                    $shaCandidate = "$candidate.sha256"
-                    $shaPath = Join-Path $tmp 'archive.sha256'
-                    try {
-                        Invoke-WebRequest -Uri $shaCandidate -OutFile $shaPath -UseBasicParsing -Headers @{ 'User-Agent' = 'forgum-install' } -TimeoutSec 8 -ErrorAction Stop
-                    } catch {
-                        Write-Host ">> SECURITY ERROR: no .sha256 sidecar available for $candidateName." -ForegroundColor Red
-                        Write-Host ">> Refusing to install an unverified archive. Re-run with FORGUM_INSECURE_SKIP_VERIFY=1 to override." -ForegroundColor Red
-                        exit 1
-                    }
-                    $shaRaw = (Get-Content -LiteralPath $shaPath -Raw).Trim()
-                    $expectedSha = ($shaRaw -split '\s+')[0].Trim().ToLower()
-                    $actualSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLower()
-                    if (-not $expectedSha -or -not $actualSha) {
-                        Write-Host ">> SECURITY ERROR: empty checksum; refusing to install." -ForegroundColor Red
-                        exit 1
-                    }
-                    if ($actualSha -ne $expectedSha) {
-                        Write-Host ">> SECURITY ERROR: SHA-256 checksum mismatch for $candidateName!" -ForegroundColor Red
-                        Write-Host "   Expected: $expectedSha"
-                        Write-Host "   Computed: $actualSha"
-                        Write-Host ">> Aborting installation of unverified archive to protect system integrity." -ForegroundColor Red
-                        exit 1
-                    }
-                    Write-Host "  [✓] Cryptographic SHA-256 checksum verified: $($actualSha.Substring(0,16))..." -ForegroundColor Green
-                    break
-                }
-            } catch {}
+            # Cryptographic SHA-256 Checksum Verification (fail closed)
+            if ($env:FORGUM_INSECURE_SKIP_VERIFY -eq '1') {
+                Write-Host "  [!] WARNING: checksum verification skipped (FORGUM_INSECURE_SKIP_VERIFY=1)." -ForegroundColor Yellow
+                $downloadOk = $true
+                break
+            }
+            Write-Host ">> Verifying cryptographic SHA-256 checksum for $candidateName..." -ForegroundColor Cyan
+            $shaCandidate = "$candidate.sha256"
+            $shaPath = Join-Path $tmp 'archive.sha256'
+            try {
+                Invoke-WebRequest -Uri $shaCandidate -OutFile $shaPath -UseBasicParsing -Headers @{ 'User-Agent' = 'forgum-install' } -TimeoutSec 8 -ErrorAction Stop
+            } catch {
+                Write-Host ">> SECURITY ERROR: no .sha256 sidecar available for $candidateName." -ForegroundColor Red
+                Write-Host ">> Refusing to install an unverified archive. Re-run with FORGUM_INSECURE_SKIP_VERIFY=1 to override." -ForegroundColor Red
+                exit 1
+            }
+            $shaRaw = Get-Content -LiteralPath $shaPath -Raw -ErrorAction SilentlyContinue
+            if (-not $shaRaw) {
+                Write-Host ">> SECURITY ERROR: empty .sha256 sidecar for $candidateName; refusing to install." -ForegroundColor Red
+                exit 1
+            }
+            $expectedSha = (($shaRaw.Trim() -split '\s+')[0]).Trim().ToLower()
+            $actualSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLower()
+            if (-not $expectedSha -or -not $actualSha) {
+                Write-Host ">> SECURITY ERROR: empty checksum; refusing to install." -ForegroundColor Red
+                exit 1
+            }
+            if ($actualSha -ne $expectedSha) {
+                Write-Host ">> SECURITY ERROR: SHA-256 checksum mismatch for $candidateName!" -ForegroundColor Red
+                Write-Host "   Expected: $expectedSha"
+                Write-Host "   Computed: $actualSha"
+                Write-Host ">> Aborting installation of unverified archive to protect system integrity." -ForegroundColor Red
+                exit 1
+            }
+            Write-Host "  [✓] Cryptographic SHA-256 checksum verified: $($actualSha.Substring(0,16))..." -ForegroundColor Green
+            $downloadOk = $true
+            break
         }
 
         if (-not $downloadOk) {
             throw "No prebuilt release archive could be downloaded."
         }
 
-        Expand-Archive -LiteralPath $zipPath -DestinationPath $tmp -Force -ErrorAction SilentlyContinue
-        if (-not (Test-Path -LiteralPath (Join-Path $tmp 'forgum.exe'))) {
-            $shell = New-Object -ComObject Shell.Application
-            $zipNs = $shell.NameSpace($zipPath)
-            $destNs = $shell.NameSpace($tmp)
-            $destNs.CopyHere($zipNs.Items(), 0x10)
-        }
-
-        $extracted = Join-Path $tmp 'forgum.exe'
-        if (-not (Test-Path -LiteralPath $extracted)) {
-            $extracted = Join-Path $tmp 'forgum-engine.exe'
+        # T13: extract only the binary we need, with an explicit size bound,
+        # instead of expanding the whole (potentially bomb) archive.
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+        try {
+            $entry = $zip.Entries | Where-Object { $_.Name -in @('forgum.exe', 'forgum-engine.exe') } | Select-Object -First 1
+            if (-not $entry) {
+                throw "forgum binary not found inside archive"
+            }
+            if ($entry.Length -gt 67108864) {
+                throw "forgum binary inside archive exceeds the 64 MB limit"
+            }
+            $extracted = Join-Path $tmp 'forgum.exe'
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $extracted, $true)
+        } finally {
+            $zip.Dispose()
         }
         if (-not (Test-Path -LiteralPath $extracted)) {
             throw "forgum binary not found inside archive"

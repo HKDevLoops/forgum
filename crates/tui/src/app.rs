@@ -6127,7 +6127,10 @@ export extern "forgum" [
                 } else {
                     Color::Cyan
                 };
-                Line::from(Span::styled(msg, Style::default().fg(color)))
+                Line::from(Span::styled(
+                    forgum_platform::strip_ansi_and_controls(msg),
+                    Style::default().fg(color),
+                ))
             })
             .collect();
 
@@ -8812,7 +8815,10 @@ export extern "forgum" [
         // ── Compact Mode: show only the status message (1 line) ──────
         if bp == Breakpoint::Compact {
             let p = Paragraph::new(Line::from(vec![Span::styled(
-                format!(" {}", self.status_message),
+                format!(
+                    " {}",
+                    forgum_platform::strip_ansi_and_controls(&self.status_message)
+                ),
                 Style::default().fg(tailwind::SKY_400),
             )]));
             f.render_widget(p, area);

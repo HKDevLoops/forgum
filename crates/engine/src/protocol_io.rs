@@ -26,10 +26,14 @@ pub const MAX_INPUT: usize = 4 * 1024 * 1024;
 /// after parsing (BUG-D2 fix).
 pub fn read_scene(file: Option<&Path>, cleanup: bool) -> Result<SceneConfig, PlatformError> {
     let raw = if let Some(p) = file {
-        let bytes = fs::read(p)?;
+        // Bounded read: never allocate the whole file before checking the cap.
+        let mut bytes = Vec::with_capacity(8 * 1024);
+        fs::File::open(p)?
+            .take(MAX_INPUT as u64)
+            .read_to_end(&mut bytes)?;
         if bytes.len() >= MAX_INPUT {
             return Err(PlatformError::InvalidArgument(format!(
-                "--file too large: {} bytes (cap {})",
+                "--file too large: >= {} bytes (cap {})",
                 bytes.len(),
                 MAX_INPUT
             )));

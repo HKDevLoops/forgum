@@ -442,6 +442,50 @@ pub fn is_forgum_process(pid: u32) -> bool {
     find_forgum_pids().contains(&pid)
 }
 
+/// Open `pid` with the requested access and return the handle only when the
+/// process image is a Forgum binary. The identity check and the operation that
+/// follows share one handle, closing the PID-reuse race (T05).
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn open_verified_forgum_process(
+    pid: u32,
+    access: u32,
+) -> Option<windows_sys::Win32::Foundation::HANDLE> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW};
+    unsafe {
+        let handle = OpenProcess(access, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
+        if ok == 0 {
+            CloseHandle(handle);
+            return None;
+        }
+        let path_str = String::from_utf16_lossy(&buf[..len as usize]);
+        let is_forgum = std::path::Path::new(&path_str)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(|name| {
+                let n = name.to_lowercase();
+                n == "forgum.exe"
+                    || n == "forgum-engine.exe"
+                    || ((cfg!(test) || cfg!(debug_assertions))
+                        && (n.starts_with("forgum") || n.starts_with("daemon_")))
+            })
+            .unwrap_or(false);
+        if is_forgum {
+            Some(handle)
+        } else {
+            CloseHandle(handle);
+            None
+        }
+    }
+}
+
 /// Check whether a process PID belongs to forgum / forgum-engine (Windows).
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -453,32 +497,10 @@ pub fn is_forgum_process(pid: u32) -> bool {
         return true;
     }
     use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if !handle.is_null() {
-            let mut buf = [0u16; 1024];
-            let mut len = buf.len() as u32;
-            let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
-            CloseHandle(handle);
-            if ok != 0 {
-                let path_str = String::from_utf16_lossy(&buf[..len as usize]);
-                let p = std::path::Path::new(&path_str);
-                if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
-                    let n = name.to_lowercase();
-                    if n == "forgum.exe" || n == "forgum-engine.exe" {
-                        return true;
-                    }
-                    if (cfg!(test) || cfg!(debug_assertions))
-                        && (n.starts_with("forgum") || n.starts_with("daemon_"))
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
+    use windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
+    if let Some(handle) = open_verified_forgum_process(pid, PROCESS_QUERY_LIMITED_INFORMATION) {
+        unsafe { CloseHandle(handle) };
+        return true;
     }
     find_forgum_pids().contains(&pid)
 }
@@ -505,16 +527,18 @@ pub fn kill_process(pid: u32) -> bool {
     if pid <= 1 || pid == std::process::id() {
         return false;
     }
-    if !is_forgum_process(pid) {
-        return false;
-    }
     use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+    use windows_sys::Win32::System::Threading::{
+        TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    };
+    // T05: verify identity and terminate through the SAME handle, so the PID
+    // cannot be recycled between the check and the kill.
+    let Some(handle) =
+        open_verified_forgum_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE)
+    else {
+        return false;
+    };
     unsafe {
-        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
-        if handle.is_null() {
-            return false;
-        }
         let ok = TerminateProcess(handle, 1);
         CloseHandle(handle);
         ok != 0

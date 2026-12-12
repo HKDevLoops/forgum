@@ -575,7 +575,8 @@ jobs:
     # L3: packaging — blocks RELEASE only; not merge-blocking here.
     continue-on-error: true
     runs-on: ubuntu-latest
-    container: archlinux:latest
+    # T16: pin the image digest so a moving `latest` tag cannot change CI code.
+    container: archlinux@sha256:7ce4d7b3fadf988721f261c0905557907eaa30f6edc3ada279b0515cdfe567bc
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install rust toolchain

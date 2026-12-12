@@ -447,10 +447,37 @@ pub fn detect_available_package_managers() -> Vec<(PackageManager, bool)> {
     managers
 }
 
+/// A release ref is interpolated into shell commands, so accept only a
+/// conservative semver-like token (never shell metacharacters).
+fn is_safe_release_ref(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 64
+        && v.chars().next().is_some_and(|c| c.is_ascii_digit())
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
+}
+
 /// Execute standalone binary upgrade via the celestial installer.
 pub fn execute_standalone_update(channel: ReleaseChannel) -> Result<String, String> {
     let channel_name = channel.as_str();
-    let ref_name = channel.git_ref();
+    // T12: never execute an installer fetched from a mutable branch. Pin to
+    // the exact release tag when one resolves; only the explicitly-dev
+    // channel may fall back to its branch.
+    let ref_name = if channel == ReleaseChannel::Dev {
+        // The dev channel explicitly tracks the dev branch.
+        channel.git_ref().to_string()
+    } else {
+        match fetch_remote_channel_version(channel) {
+            Ok(v) if is_safe_release_ref(v.trim().trim_start_matches('v')) => {
+                format!("v{}", v.trim().trim_start_matches('v'))
+            }
+            _ => {
+                return Err(format!(
+                    "cannot resolve the latest {channel_name} release tag; refusing to run a mutable-branch installer"
+                ))
+            }
+        }
+    };
 
     let cur_exe_dir = std::env::current_exe()
         .ok()
@@ -460,7 +487,7 @@ pub fn execute_standalone_update(channel: ReleaseChannel) -> Result<String, Stri
     #[cfg(windows)]
     {
         let cmd = format!(
-            "try {{ $c = irm 'https://raw.githubusercontent.com/HKDevLoops/Forgum/{ref_name}/install.ps1' -ErrorAction Stop; & ([scriptblock]::Create($c)) -Channel '{channel_name}' }} catch {{ $c = irm 'https://raw.githubusercontent.com/HKDevLoops/Forgum/dev/install.ps1'; & ([scriptblock]::Create($c)) -Channel '{channel_name}' }}"
+            "$c = irm 'https://raw.githubusercontent.com/HKDevLoops/Forgum/{ref_name}/install.ps1' -ErrorAction Stop; & ([scriptblock]::Create($c)) -Channel '{channel_name}'"
         );
         let mut command = Command::new("powershell");
         command.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &cmd]);
@@ -486,7 +513,7 @@ pub fn execute_standalone_update(channel: ReleaseChannel) -> Result<String, Stri
     #[cfg(not(windows))]
     {
         let cmd = format!(
-            "curl -4 -fsSL --connect-timeout 5 'https://raw.githubusercontent.com/HKDevLoops/Forgum/{ref_name}/install.sh' 2>/dev/null | tr -d '\\r' | bash -s -- --channel {channel_name} --headless -y || curl -4 -fsSL --connect-timeout 5 'https://raw.githubusercontent.com/HKDevLoops/Forgum/dev/install.sh' | tr -d '\\r' | bash -s -- --channel {channel_name} --headless -y"
+            "curl -4 -fsSL --connect-timeout 5 'https://raw.githubusercontent.com/HKDevLoops/Forgum/{ref_name}/install.sh' 2>/dev/null | tr -d '\\r' | bash -s -- --channel {channel_name} --headless -y"
         );
         let mut command = Command::new("bash");
         command.arg("-c").arg(cmd);
@@ -1569,28 +1596,30 @@ impl ShadowInstallation {
         } else {
             "\x1b[1;33m[Shadow]\x1b[0m"
         };
+        // Path and version come from the filesystem / package metadata, so
+        // neutralize terminal control sequences before embedding them next to
+        // our own SGR styling (T03 / CWE-150).
+        let path = crate::encoding::strip_ansi_and_controls(&self.path.display().to_string());
         let ver = self
             .version
             .as_deref()
-            .map(|v| format!("v{v}"))
+            .map(|v| format!("v{}", crate::encoding::strip_ansi_and_controls(v)))
             .unwrap_or_else(|| "unknown version".to_string());
-        format!(
-            "{tag} {} ({}, {ver})",
-            self.path.display(),
-            self.source.name()
-        )
+        format!("{tag} {path} ({}, {ver})", self.source.name())
     }
 
     /// Generates the canonical platform-specific command to remove this duplicate binary manually.
     #[must_use]
     pub fn manual_removal_command(&self) -> String {
+        let path = crate::encoding::strip_ansi_and_controls(&self.path.display().to_string());
         #[cfg(windows)]
         {
-            format!("Remove-Item -Force '{}'", self.path.display())
+            // PowerShell single-quoted strings escape a quote by doubling it.
+            format!("Remove-Item -Force '{}'", path.replace('\'', "''"))
         }
         #[cfg(not(windows))]
         {
-            format!("sudo rm '{}'", self.path.display())
+            format!("sudo rm '{}'", path.replace('\'', "'\\''"))
         }
     }
 }
@@ -2662,6 +2691,25 @@ mod tests {
         assert!(!is_newer_version("0.0.6-beta", "0.0.6-beta"));
         assert!(!is_newer_version("0.0.6-beta", "0.0.5"));
         assert!(!is_newer_version("0.0.6", "0.0.6-beta"));
+    }
+
+    #[test]
+    fn release_ref_rejects_shell_metacharacters() {
+        assert!(is_safe_release_ref("0.0.16-beta"));
+        assert!(is_safe_release_ref("1.2.3+meta_1"));
+        for evil in [
+            "",
+            "v1",
+            "$(id)",
+            "1;rm -rf /",
+            "1`id`",
+            "1|id",
+            "1&id",
+            "1\nid",
+            "-1.0",
+        ] {
+            assert!(!is_safe_release_ref(evil), "{evil:?} must be rejected");
+        }
     }
 
     #[test]

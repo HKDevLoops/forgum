@@ -200,13 +200,6 @@ pub fn data_dir() -> Result<PathBuf, PlatformError> {
     data_dir_impl(true)
 }
 
-/// P-7: like [`data_dir`] but never triggers the legacy migration.
-/// Used by purge/uninstall, where migrating legacy files into the
-/// unified root moments before deleting it is a pointless side effect.
-pub(crate) fn data_dir_without_migration() -> Result<PathBuf, PlatformError> {
-    data_dir_impl(false)
-}
-
 fn data_dir_impl(migrate: bool) -> Result<PathBuf, PlatformError> {
     if let Some(p) = env_override_path("FORGUM_DATA")? {
         return Ok(p);
@@ -273,6 +266,22 @@ pub fn log_dir() -> Result<PathBuf, PlatformError> {
         return Ok(p);
     }
     Ok(default_log_dir())
+}
+
+// Canonical defaults ignore `FORGUM_*` overrides and cwd/executable data
+// discovery. Destructive operations (uninstall purge) must only ever delete
+// these: an absolute override could point at the user's home directory (T09).
+pub(crate) fn canonical_config_dir() -> PathBuf {
+    default_config_dir()
+}
+pub(crate) fn canonical_data_dir() -> PathBuf {
+    default_data_dir()
+}
+pub(crate) fn canonical_runtime_dir() -> PathBuf {
+    default_runtime_dir()
+}
+pub(crate) fn canonical_log_dir() -> PathBuf {
+    default_log_dir()
 }
 
 #[cfg(unix)]

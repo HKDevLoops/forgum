@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Final audit remediation: shell hooks route daemon shutdown through identity-validated `forgum stop` instead of killing raw PIDs from mutable `daemon.json` (T06); TUI editor selection rejects interpreter paths and command-executing flags (T07); uninstall purge only deletes canonical Forgum roots and ignores `FORGUM_*` overrides (T09); PowerShell installer checksum verification can no longer fail open on an empty sidecar (T11); standalone updates pin the immutable release tag instead of executing a mutable-branch installer (T12).
+- Residual CWE-150 sinks in shadow-installation display, TUI status/footer and installer logs now pass through the shared sanitizer (T03).
+- Windows process termination verifies identity and terminates through the same handle, closing the PID-reuse race (T05); bounded reads for scene/pack inputs and bounded archive extraction in both installers (T13); CI Arch container pinned by digest (T16).
+- Tcsh render arguments are history-expansion escaped and the Cmd hook now has a non-TTY/CI/NO_COLOR/reduced-motion startup guard (T10).
+
+### Fixed
+- `SwayEffect` now produces visible physical motion at the default amplitude (viewport-normalized with a one-cell floor and rounding), with a regression test.
+
 ---
 
 ## [0.0.16-beta] - 2026-12-12

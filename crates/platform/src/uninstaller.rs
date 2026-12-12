@@ -169,25 +169,53 @@ pub fn perform_uninstallation(mode: UninstallMode) -> UninstallReport {
     if mode == UninstallMode::Purge {
         logs.push("Purge mode active: excising user configuration, data, and cache...".to_string());
 
-        // Unified config root (~/.config/forgum on every OS, incl. Windows — ADR-001)
-        if let Ok(cfg_dir) = crate::paths::config_dir() {
-            config_removed = purge_remove_dir_all(&cfg_dir, None, &mut logs, &mut errors);
+        // T09: never follow FORGUM_* overrides during a recursive purge. An
+        // absolute override (FORGUM_DATA=$HOME) would otherwise delete an
+        // arbitrary directory. Canonical defaults only.
+        for var in [
+            "FORGUM_CONFIG",
+            "FORGUM_DATA",
+            "FORGUM_LOG",
+            "FORGUM_RUNTIME",
+        ] {
+            if std::env::var_os(var).is_some_and(|v| !v.is_empty()) {
+                logs.push(format!(
+                    "Note: {var} override is ignored during purge; remove that directory manually."
+                ));
+            }
         }
 
-        // Data directory (P-7: never trigger legacy migration during purge)
-        if let Ok(data_dir) = crate::paths::data_dir_without_migration() {
-            data_removed = purge_remove_dir_all(&data_dir, None, &mut logs, &mut errors);
-        }
+        // Unified config root (~/.config/forgum on every OS, incl. Windows — ADR-001)
+        config_removed = purge_remove_dir_all(
+            &crate::paths::canonical_config_dir(),
+            None,
+            &mut logs,
+            &mut errors,
+        );
+
+        // Data directory (never trigger legacy migration during purge)
+        data_removed = purge_remove_dir_all(
+            &crate::paths::canonical_data_dir(),
+            None,
+            &mut logs,
+            &mut errors,
+        );
 
         // Log directory
-        if let Ok(log_dir) = crate::paths::log_dir() {
-            logs_removed = purge_remove_dir_all(&log_dir, None, &mut logs, &mut errors);
-        }
+        logs_removed = purge_remove_dir_all(
+            &crate::paths::canonical_log_dir(),
+            None,
+            &mut logs,
+            &mut errors,
+        );
 
         // Runtime directory
-        if let Ok(rt_dir) = crate::paths::runtime_dir() {
-            runtime_removed = purge_remove_dir_all(&rt_dir, None, &mut logs, &mut errors);
-        }
+        runtime_removed = purge_remove_dir_all(
+            &crate::paths::canonical_runtime_dir(),
+            None,
+            &mut logs,
+            &mut errors,
+        );
 
         // Legacy pre-ADR-001 split roots (Windows only): %APPDATA%\Forgum,
         // %LOCALAPPDATA%\Forgum (incl. Logs), %TEMP%\Forgum.

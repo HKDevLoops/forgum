@@ -25,6 +25,24 @@ pub const MAX_PACK_SIZE_BYTES: usize = 256 * 1024; // 256 KB strict cap
 pub const MAX_MASCOT_WIDTH: usize = 140;
 pub const MAX_MASCOT_HEIGHT: usize = 45;
 
+/// Read at most `cap + 1` bytes so oversized inputs are rejected without
+/// first allocating the whole file (T13).
+fn read_bounded(path: &Path, cap: usize, what: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let file = fs::File::open(path).map_err(|e| format!("failed to read {what}: {e}"))?;
+    let mut buf = Vec::with_capacity(8 * 1024);
+    file.take(cap as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("failed to read {what}: {e}"))?;
+    if buf.len() > cap {
+        return Err(format!(
+            "{what} exceeds the {cap}-byte pack limit (read at least {} bytes)",
+            buf.len()
+        ));
+    }
+    Ok(buf)
+}
+
 /// Isolated mascot pack manifest defining biology and color styling.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct MascotPackManifest {
@@ -369,10 +387,9 @@ pub fn verify_pack_path(path: &Path) -> Result<MascotPackManifest, String> {
         ));
     }
 
-    let cow_raw =
-        fs::read_to_string(&cow_path).map_err(|e| format!("failed to read cow art: {e}"))?;
-    let manifest_bytes =
-        fs::read(&manifest_path).map_err(|e| format!("failed to read manifest: {e}"))?;
+    let cow_raw = String::from_utf8(read_bounded(&cow_path, MAX_PACK_SIZE_BYTES, "cow art")?)
+        .map_err(|e| format!("failed to read cow art: not valid UTF-8: {e}"))?;
+    let manifest_bytes = read_bounded(&manifest_path, MAX_PACK_SIZE_BYTES, "manifest")?;
     let manifest: MascotPackManifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|e| format!("invalid manifest JSON schema: {e}"))?;
 
@@ -391,8 +408,8 @@ pub fn import_mascot_pack_file(path: &Path) -> Result<PathBuf, String> {
     } else {
         return Err("Pack must be a directory".to_string());
     };
-    let cow_raw =
-        fs::read_to_string(&cow_path).map_err(|e| format!("failed to read cow art: {e}"))?;
+    let cow_raw = String::from_utf8(read_bounded(&cow_path, MAX_PACK_SIZE_BYTES, "cow art")?)
+        .map_err(|e| format!("failed to read cow art: not valid UTF-8: {e}"))?;
     import_pack_bundle(&manifest, &cow_raw)
 }
 

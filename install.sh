@@ -758,7 +758,7 @@ if [ "$DOWNLOAD_OK" -eq 0 ]; then
       ASSET_NAME="$(basename "$CANDIDATE")"
       printf '\033[36m>> Checking prebuilt release archive: %s...\033[0m\n' "$ASSET_NAME"
       if command -v curl >/dev/null 2>&1; then
-        if curl -fsSL -4 --connect-timeout 10 -H "User-Agent: forgum-install" "$CANDIDATE" -o "$TMP/$ASSET_NAME" 2>/dev/null; then
+        if curl -fsSL -4 --connect-timeout 10 --max-filesize 67108864 -H "User-Agent: forgum-install" "$CANDIDATE" -o "$TMP/$ASSET_NAME" 2>/dev/null; then
           if [ -s "$TMP/$ASSET_NAME" ]; then
             ARCHIVE="$TMP/$ASSET_NAME"
             DOWNLOAD_OK=1
@@ -814,6 +814,24 @@ if [ "$DOWNLOAD_OK" -eq 0 ]; then
     done
 
     if [ "$DOWNLOAD_OK" -eq 1 ] && [ -n "$ARCHIVE" ]; then
+      # T13: bound both the compressed download and its expanded contents
+      # before writing anything to disk.
+      ARCHIVE_BYTES="$(wc -c < "$ARCHIVE" | tr -d ' ')"
+      if [ "${ARCHIVE_BYTES:-0}" -gt 67108864 ]; then
+        echo -e "\033[31m>> SECURITY ERROR: archive exceeds the 64 MB download limit (${ARCHIVE_BYTES} bytes).\033[0m"
+        exit 1
+      fi
+      # gzip -l reports the uncompressed tar size portably (GNU + BSD).
+      TAR_TOTAL="$(gzip -l "$ARCHIVE" 2>/dev/null | awk 'NR==2 {print $2}')"
+      case "${TAR_TOTAL:-}" in
+        ''|*[!0-9]*) ;;
+        *)
+          if [ "$TAR_TOTAL" -gt 134217728 ]; then
+            echo -e "\033[31m>> SECURITY ERROR: archive expands beyond the 128 MB limit (${TAR_TOTAL} bytes).\033[0m"
+            exit 1
+          fi
+          ;;
+      esac
       tar xzf "$ARCHIVE" -C "$TMP" 2>/dev/null || true
       EXTRACTED="$(find "$TMP" -maxdepth 2 -type f -name 'forgum' | head -n1 || true)"
       if [ -n "$EXTRACTED" ]; then

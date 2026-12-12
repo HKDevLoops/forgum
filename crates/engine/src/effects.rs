@@ -2839,9 +2839,24 @@ impl Effect for SwayEffect {
                 0
             } else {
                 let rel_i = i - self.cow_start_line;
-                // Progressive skew on the creature itself: top of creature = max, bottom feet = 0
+                // Progressive skew on the creature itself: top of creature = max, bottom feet = 0.
+                // Keep amplitude viewport-normalized like FloatEffect, with a
+                // one-cell floor so the default 0.2 is not truncated to zero by
+                // the integer terminal-cell conversion below.
                 let skew_factor = 1.0 - (rel_i as f32 / cow_lines as f32);
-                let base_skew = ((eased - 0.5) * 4.0 * self.amp.sway) * skew_factor;
+                // Viewport-normalized amplitude, but any non-zero sway must be
+                // visible in whole terminal cells: the default 0.2 at 80 columns
+                // is 0.32 cells, which truncates to zero motion without the floor.
+                let sway_cells = self.amp.sway * (fb.width.max(1) as f32) * 0.02;
+                let sway_cells = if self.amp.sway > 0.0 {
+                    sway_cells.max(1.0)
+                } else {
+                    0.0
+                };
+                // Pendulum: centered at t=0 (eased=0 -> sin=0), swinging both
+                // ways, so a static capture at t=0 matches the unsheared art.
+                let base_skew =
+                    ((eased * std::f32::consts::TAU).sin() * sway_cells * skew_factor).round();
                 // Serpentine sine wave for amphibians / vipers:
                 let wave_skew = if self.instinct == AnimalInstinct::Amphibian {
                     ((time * 4.0 + rel_i as f32 * 0.6).sin() * 1.2) as i32
@@ -5007,6 +5022,31 @@ mod tests {
     }
 
     // ── SwayEffect ────────────────────────────────────────────────
+
+    #[test]
+    fn sway_default_amplitude_produces_visible_physical_motion() {
+        let dna = CowDna::default();
+        let effect = SwayEffect::new(COW.to_string(), &dna, 0, "static".to_string());
+        let mut positions = Vec::new();
+
+        for time in [0.0, 0.25, 0.5, 0.75] {
+            let mut fb = FrameBuffer::new(80, 24);
+            effect.render(&mut fb, time);
+            fb.swap();
+            let row = effect.cow_start_line;
+            let x = (0..fb.width)
+                .find(|&x| fb.get(x, row).ch != ' ')
+                .expect("default sway must keep the creature's top row visible");
+            positions.push(x);
+        }
+
+        let min = *positions.iter().min().expect("four positions");
+        let max = *positions.iter().max().expect("four positions");
+        assert!(
+            max > min,
+            "default sway must physically move across terminal cells, positions: {positions:?}"
+        );
+    }
 
     #[test]
     fn sway_top_rows_shift_more_than_bottom() {

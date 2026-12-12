@@ -618,6 +618,50 @@ struct ResolvedEditor {
     extra_args: Vec<String>,
 }
 
+/// Editors that may be launched from the TUI. Allowlist, not blacklist: a
+/// shell or interpreter named as the "editor" would execute arbitrary commands.
+const SAFE_EDITORS: &[&str] = &[
+    "nvim",
+    "vim",
+    "nano",
+    "emacs",
+    "micro",
+    "hx",
+    "helix",
+    "code",
+    "code-insiders",
+    "codium",
+    "notepad",
+    "vi",
+    "ed",
+    "subl",
+    "atom",
+    "gedit",
+    "kate",
+    "xdg-open",
+];
+
+/// Extra editor arguments that cannot execute commands or load scripts.
+/// Anything else (`-c`, `--cmd`, `+cmd`, `!cmd`, ...) is dropped.
+const SAFE_EDITOR_ARGS: &[&str] = &["--wait", "-w", "--new-window", "-n", "--reuse-window"];
+
+/// The executable's file stem without `.exe`, lowercased.
+fn editor_base_name(path: &Path) -> String {
+    let base = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    base.strip_suffix(".exe").unwrap_or(&base).to_string()
+}
+
+/// Keep only arguments from the explicit safe set.
+fn safe_editor_args<'a>(args: impl Iterator<Item = &'a str>) -> Vec<String> {
+    args.filter(|arg| SAFE_EDITOR_ARGS.contains(arg))
+        .map(str::to_string)
+        .collect()
+}
+
 /// Detect available terminal or preferred code editor in order:
 /// 1. Configured custom editor in settings (if not empty / "auto")
 /// 2. $VISUAL environment variable
@@ -641,9 +685,14 @@ fn detect_terminal_editor(configured: Option<&str>) -> Option<ResolvedEditor> {
                 return None;
             }
 
-            // 1. If custom points directly to an existing file, use it as-is without splitting on spaces
+            // 1. If custom points directly to an existing file, use it as-is
+            // without splitting on spaces - but only when its name is an
+            // allowlisted editor. `/bin/sh` or `cmd.exe` must never pass just
+            // because the path exists (T07).
             let direct_path = Path::new(trimmed);
-            if direct_path.is_file() {
+            if direct_path.is_file()
+                && SAFE_EDITORS.contains(&editor_base_name(direct_path).as_str())
+            {
                 return Some(ResolvedEditor {
                     name: direct_path
                         .file_name()
@@ -662,52 +711,12 @@ fn detect_terminal_editor(configured: Option<&str>) -> Option<ResolvedEditor> {
                     // Allowlist, not blacklist (W-2): a shell/interpreter
                     // named as the "editor" (powershell -Command ...) would
                     // execute arbitrary commands on `o`.
-                    let base = Path::new(prog)
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or(prog)
-                        .to_ascii_lowercase();
-                    let base = base.strip_suffix(".exe").unwrap_or(&base).to_string();
-                    const SAFE_EDITORS: &[&str] = &[
-                        "nvim",
-                        "vim",
-                        "nano",
-                        "emacs",
-                        "micro",
-                        "hx",
-                        "helix",
-                        "code",
-                        "code-insiders",
-                        "codium",
-                        "notepad",
-                        "vi",
-                        "ed",
-                        "subl",
-                        "atom",
-                        "gedit",
-                        "kate",
-                        "xdg-open",
-                    ];
+                    let base = editor_base_name(Path::new(prog));
                     if SAFE_EDITORS.contains(&base.as_str()) {
-                        let mut extra_args = Vec::new();
-                        for arg in parts {
-                            // Strict argument sanitization: reject command injection / shell metacharacters
-                            if !arg.contains('\0')
-                                && !arg.contains('\n')
-                                && !arg.contains('\r')
-                                && !arg.contains(';')
-                                && !arg.contains('|')
-                                && !arg.contains('&')
-                                && !arg.contains('`')
-                                && !arg.contains('$')
-                            {
-                                extra_args.push(arg.to_string());
-                            }
-                        }
                         return Some(ResolvedEditor {
                             name: prog.to_string(),
                             binary: p,
-                            extra_args,
+                            extra_args: safe_editor_args(parts),
                         });
                     }
                 }
@@ -799,5 +808,32 @@ mod tests {
                 );
             }
         }
+
+        // T07: an existing interpreter path must not bypass the allowlist.
+        // A rejected custom value may fall back to an auto-detected editor,
+        // but the interpreter itself must never be returned.
+        #[cfg(unix)]
+        let interpreter_path = "/bin/sh";
+        #[cfg(windows)]
+        let interpreter_path = "C:\\Windows\\System32\\cmd.exe";
+        if let Some(editor) = detect_terminal_editor(Some(interpreter_path)) {
+            let name = editor.name.to_ascii_lowercase();
+            let base = editor_base_name(&editor.binary);
+            for forbidden in ["sh", "bash", "cmd", "powershell", "pwsh"] {
+                assert!(
+                    name != forbidden && base != forbidden,
+                    "interpreter path {interpreter_path} bypassed the editor allowlist as {name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_safe_editor_args_drops_command_executing_flags() {
+        // T07: `vim -c '!id'` and friends must never reach Command::args.
+        let kept = safe_editor_args(["-c", "!id", "--cmd", "!calc", "+!id", "--wait"].into_iter());
+        assert_eq!(kept, vec!["--wait".to_string()]);
+        assert_eq!(editor_base_name(Path::new("/bin/sh")), "sh");
+        assert_eq!(editor_base_name(Path::new("C:\\Tools\\nvim.exe")), "nvim");
     }
 }
