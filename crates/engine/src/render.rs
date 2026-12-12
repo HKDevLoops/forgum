@@ -111,6 +111,9 @@ pub fn render_loop_foreground(
         data_dir,
         cmd_rx,
         max_frames,
+        // Foreground loop owns the screen and input; the background loop
+        // (render_loop_background) never reads input.
+        true,
     );
 
     // Drop screen guards to restore the primary terminal screen

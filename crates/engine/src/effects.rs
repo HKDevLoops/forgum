@@ -2840,13 +2840,9 @@ impl Effect for SwayEffect {
             } else {
                 let rel_i = i - self.cow_start_line;
                 // Progressive skew on the creature itself: top of creature = max, bottom feet = 0.
-                // Keep amplitude viewport-normalized like FloatEffect, with a
-                // one-cell floor so the default 0.2 is not truncated to zero by
-                // the integer terminal-cell conversion below.
                 let skew_factor = 1.0 - (rel_i as f32 / cow_lines as f32);
-                // Viewport-normalized amplitude, but any non-zero sway must be
-                // visible in whole terminal cells: the default 0.2 at 80 columns
-                // is 0.32 cells, which truncates to zero motion without the floor.
+                // Viewport-normalized amplitude, with a one-cell floor so the
+                // default 0.2 is visible instead of truncating to zero.
                 let sway_cells = self.amp.sway * (fb.width.max(1) as f32) * 0.02;
                 let sway_cells = if self.amp.sway > 0.0 {
                     sway_cells.max(1.0)
@@ -2863,7 +2859,15 @@ impl Effect for SwayEffect {
                 } else {
                     0
                 };
-                base_skew as i32 + wave_skew
+                let mut off = base_skew as i32 + wave_skew;
+                // The draw loop drops cells at negative x. Never shift a line
+                // left past its first visible glyph, or the mascot loses its
+                // leftmost column mid-swing.
+                if off < 0 {
+                    let first_visible = line.chars().position(|c| c != ' ').unwrap_or(0) as i32;
+                    off = off.max(-first_visible);
+                }
+                off
             };
 
             let is_bubble_line = i < self.cow_start_line;
@@ -5046,6 +5050,29 @@ mod tests {
             max > min,
             "default sway must physically move across terminal cells, positions: {positions:?}"
         );
+    }
+
+    #[test]
+    fn sway_never_clips_the_left_edge_of_the_mascot() {
+        // Lines that start at column 0 must not lose their first glyph when
+        // the pendulum swings left (negative cell offset).
+        let art = "X__X\n(oo)\n()";
+        let dna = CowDna::default();
+        let effect = SwayEffect::new(art.to_string(), &dna, 0, "static".to_string());
+        for time in [0.5_f32, 0.75, 1.25, 1.75] {
+            let mut fb = FrameBuffer::new(80, 24);
+            effect.render(&mut fb, time);
+            fb.swap();
+            // Positive offsets move the line right; negative offsets are
+            // clamped. In both cases the first visible glyph must survive.
+            let first = |row: usize| {
+                (0..fb.width)
+                    .find(|&x| fb.get(x, row).ch != ' ')
+                    .map(|x| fb.get(x, row).ch)
+            };
+            assert_eq!(first(0), Some('X'), "top line clipped at t={time}");
+            assert_eq!(first(1), Some('('), "body line clipped at t={time}");
+        }
     }
 
     #[test]

@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `SwayEffect` now produces visible physical motion at the default amplitude (viewport-normalized with a one-cell floor and rounding), with a regression test.
+- Infinite foreground animations stay stoppable with `q`/`Ctrl+C`: keyboard polling is now an explicit property of the foreground loop instead of being inferred from the `background` config flag.
+- Sway clamps its per-line offset to the line's leading indentation, so the mascot's left edge is never clipped on the negative half of the pendulum.
+- End-to-end tests isolate `FORGUM_RUNTIME`/`FORGUM_LOG`, eliminating intermittent failures from parallel `forgum` children contending for the real pane lock.
 
 ---
 

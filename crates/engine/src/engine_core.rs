@@ -1905,6 +1905,11 @@ pub fn run_engine(
     data_dir: PathBuf,
     cmd_rx: &Option<crossbeam_channel::Receiver<ControlCmd>>,
     max_frames: u64,
+    // Whether this loop owns the terminal's input. The foreground loop does;
+    // the background loop never reads input (CI-enforced invariant). This is
+    // independent of `config.background`: `--background --duration 0` still
+    // renders on the main screen and must remain stoppable with q/Ctrl+C.
+    allow_input: bool,
 ) -> Result<String, Box<dyn std::error::Error>> {
     forgum_platform::install_crash_safe_vt_hook(shutdown.clone());
 
@@ -2016,7 +2021,7 @@ pub fn run_engine(
                 break;
             }
         }
-        if !config.background {
+        if allow_input {
             if let Ok(true) = crossterm::event::poll(Duration::from_millis(30)) {
                 match crossterm::event::read() {
                     Ok(crossterm::event::Event::Key(key)) => {

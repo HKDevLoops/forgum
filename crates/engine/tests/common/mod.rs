@@ -49,6 +49,12 @@ impl TestEnv {
     pub fn cmd(&self) -> Command {
         let mut cmd = Command::cargo_bin("forgum").expect("find forgum binary");
         cmd.env("FORGUM_CONFIG", &self.config_path);
+        // Isolate daemon/pane state: parallel test binaries sharing the real
+        // runtime dir make PaneGuard forward or exit non-zero intermittently.
+        let _ = fs::create_dir_all(self.dir.path().join("runtime"));
+        let _ = fs::create_dir_all(self.dir.path().join("logs"));
+        cmd.env("FORGUM_RUNTIME", self.dir.path().join("runtime"));
+        cmd.env("FORGUM_LOG", self.dir.path().join("logs"));
         cmd.env("CI", "1");
         cmd
     }
@@ -75,6 +81,21 @@ pub fn forgum_cmd() -> Command {
     ));
     let _ = fs::write(&temp_config, "{}");
     cmd.env("FORGUM_CONFIG", &temp_config);
+    // Per-invocation runtime/log roots: concurrent e2e tests must never share
+    // daemon.json or the control socket (PaneGuard would intermittently make
+    // one invocation exit non-zero).
+    let temp_runtime = std::env::temp_dir().join(format!(
+        "forgum_test_runtime_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let _ = fs::create_dir_all(&temp_runtime);
+    let _ = fs::create_dir_all(temp_runtime.join("logs"));
+    cmd.env("FORGUM_RUNTIME", &temp_runtime);
+    cmd.env("FORGUM_LOG", temp_runtime.join("logs"));
     cmd.env("CI", "1");
     cmd
 }
