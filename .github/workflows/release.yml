@@ -132,6 +132,9 @@ jobs:
           tar czf ../../../forgum-${{ matrix.target }}.tar.gz forgum ../../../README.md
           cd ../../..
           sha256sum "forgum-${{ matrix.target }}.tar.gz" > "forgum-${{ matrix.target }}.sha256"
+          # install.sh requires "<archive>.tar.gz.sha256" next to the archive;
+          # keep the legacy bare name for backwards compatibility.
+          cp "forgum-${{ matrix.target }}.sha256" "forgum-${{ matrix.target }}.tar.gz.sha256"
 
       # Windows packaging is restricted to the rigorously-tested x86-64 / arm64 targets.
       # i686 (build_only) is skipped entirely — it is not runtime-tested and does not
@@ -144,6 +147,7 @@ jobs:
           tar --force-local -czf ../../../forgum-${{ matrix.target }}.tar.gz forgum.exe ../../../README.md
           cd ../../..
           sha256sum "forgum-${{ matrix.target }}.tar.gz" > "forgum-${{ matrix.target }}.sha256"
+          cp "forgum-${{ matrix.target }}.sha256" "forgum-${{ matrix.target }}.tar.gz.sha256"
 
       # Windows zip artifacts consumed by the winget + scoop manifests.
       - name: Package (windows zip)
@@ -190,6 +194,7 @@ jobs:
           path: |
             forgum-${{ matrix.target }}.tar.gz
             forgum-${{ matrix.target }}.sha256
+            forgum-${{ matrix.target }}.tar.gz.sha256
             forgum-*-windows-*.zip
             forgum-*-windows-*.sha256
             forgum-*-macos-*.dmg
