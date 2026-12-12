@@ -297,10 +297,7 @@ fn default_data_dir() -> PathBuf {
         return home.join("forgum");
     }
     if let Some(home) = env_dir_candidate("HOME") {
-        return home
-            .join(".local")
-            .join("share")
-            .join("forgum");
+        return home.join(".local").join("share").join("forgum");
     }
     PathBuf::from("/tmp/forgum/data")
 }
@@ -324,10 +321,7 @@ fn default_log_dir() -> PathBuf {
         return p.join("forgum");
     }
     if let Some(home) = env_dir_candidate("HOME") {
-        return home
-            .join(".local")
-            .join("state")
-            .join("forgum");
+        return home.join(".local").join("state").join("forgum");
     }
     PathBuf::from("/tmp/forgum/log")
 }
