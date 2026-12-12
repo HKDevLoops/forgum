@@ -131,18 +131,37 @@ pub fn stdin_has_data() -> bool {
         return true;
     }
     if file_type == FILE_TYPE_PIPE {
-        let mut avail: u32 = 0;
-        let ok = unsafe {
-            PeekNamedPipe(
-                handle,
-                std::ptr::null_mut(),
-                0,
-                std::ptr::null_mut(),
-                &mut avail,
-                std::ptr::null_mut(),
-            )
-        };
-        return ok != 0 && avail > 0;
+        // A producer may not have written yet when we are spawned (e.g.
+        // `printf ... | forgum` on a loaded machine), so wait briefly for the
+        // first byte instead of silently ignoring the pipe. Bounded so an
+        // inherited, empty, never-closed pipe cannot hang startup.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
+        loop {
+            let mut avail: u32 = 0;
+            let ok = unsafe {
+                PeekNamedPipe(
+                    handle,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    &mut avail,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok != 0 && avail > 0 {
+                return true;
+            }
+            if ok == 0
+                && unsafe { windows_sys::Win32::Foundation::GetLastError() }
+                    == windows_sys::Win32::Foundation::ERROR_BROKEN_PIPE
+            {
+                return false; // empty pipe, writer already closed
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
     }
     false
 }

@@ -834,6 +834,9 @@ mod tests {
         let kept = safe_editor_args(["-c", "!id", "--cmd", "!calc", "+!id", "--wait"].into_iter());
         assert_eq!(kept, vec!["--wait".to_string()]);
         assert_eq!(editor_base_name(Path::new("/bin/sh")), "sh");
-        assert_eq!(editor_base_name(Path::new("C:\\Tools\\nvim.exe")), "nvim");
+        // Path parsing is platform-specific: `\` is not a separator on Unix,
+        // so use a single-component name to test the `.exe` suffix stripping.
+        assert_eq!(editor_base_name(Path::new("nvim.exe")), "nvim");
+        assert_eq!(editor_base_name(Path::new("nvim")), "nvim");
     }
 }

@@ -131,7 +131,10 @@ pub fn stdin_has_data() -> bool {
         events: libc::POLLIN,
         revents: 0,
     };
-    let ret = unsafe { libc::poll(&mut pfd, 1, 0) };
+    // Wait briefly for the first byte: a pipeline writer may not have run yet
+    // when we start. Bounded so an empty, never-closed inherited pipe cannot
+    // hang startup; EOF returns POLLHUP immediately.
+    let ret = unsafe { libc::poll(&mut pfd, 1, 100) };
     ret > 0 && (pfd.revents & libc::POLLIN) != 0
 }
 
