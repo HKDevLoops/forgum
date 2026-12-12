@@ -377,7 +377,7 @@ if (-not $Version) {
     } catch {}
 }
 if (-not $Version) {
-    $Version = "0.0.15-beta"
+    $Version = "0.0.16-beta"
 }
 
 $Tag = "v$Version"

@@ -3,7 +3,7 @@ class Forgum < Formula
   homepage "https://github.com/HKDevLoops/Forgum"
   license "MIT"
 
-  version "0.0.15-beta"
+  version "0.0.16-beta"
 
   stable do
     on_macos do

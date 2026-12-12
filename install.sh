@@ -15,7 +15,7 @@
 #                [--uninstall] [--purge]
 #
 # Environment overrides:
-#   FORGUM_VERSION      release version to install (e.g. 0.0.15-beta)
+#   FORGUM_VERSION      release version to install (e.g. 0.0.16-beta)
 #   FORGUM_CHANNEL      release channel stream (default: stable)
 #   FORGUM_INSTALL_DIR  explicit install directory (must be on PATH)
 #   FORGUM_REPO         owner/name of the GitHub repo (default: HKDevLoops/Forgum)
@@ -678,7 +678,7 @@ resolve_version() {
   fi
 
   # Default fallback constant (never blocks on network)
-  echo "0.0.15-beta"
+  echo "0.0.16-beta"
 }
 
 VERSION="$(resolve_version)"

@@ -924,7 +924,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "forgum-engine"
-version = "0.0.15-beta"
+version = "0.0.16-beta"
 dependencies = [
  "assert_cmd",
  "blake3",
@@ -954,7 +954,7 @@ dependencies = [
 
 [[package]]
 name = "forgum-platform"
-version = "0.0.15-beta"
+version = "0.0.16-beta"
 dependencies = [
  "crossterm",
  "libc",
@@ -972,7 +972,7 @@ dependencies = [
 
 [[package]]
 name = "forgum-tui"
-version = "0.0.15-beta"
+version = "0.0.16-beta"
 dependencies = [
  "anyhow",
  "crossterm",

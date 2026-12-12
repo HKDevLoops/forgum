@@ -2,7 +2,7 @@
 <package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
   <metadata>
     <id>forgum</id>
-    <version>0.0.15-beta</version>
+    <version>0.0.16-beta</version>
     <title>Forgum</title>
     <authors>HKDevLoops</authors>
     <projectUrl>https://github.com/HKDevLoops/Forgum</projectUrl>

@@ -58,7 +58,7 @@ Forgum provides four distinct release channels to suit different stability and d
 
 | Channel | Recommended Audience | Release Cadence | Target Branch | Update Command |
 | :--- | :--- | :--- | :--- | :--- |
-| **`stable`** (Main) | All users, default installations | Semantic version tags (`v0.0.15-beta`) | `main` | `forgum update --channel stable` |
+| **`stable`** (Main) | All users, default installations | Semantic version tags (`v0.0.16-beta`) | `main` | `forgum update --channel stable` |
 | **`alpha`** (Preview) | Early testing, canary validations | Pre-release release candidates | `dev` | `forgum update --channel alpha` |
 | **`nightly`** (Bleeding Edge) | Testers, power users, theme creators | Daily rolling release | `nightly` | `forgum update --channel nightly` |
 | **`dev`** (Local/Git) | Maintainers & active PR contributors | On git commit | `dev` | `forgum channel set dev` |
@@ -81,7 +81,7 @@ forgum status
 Active Channel:      stable (main)
 Installation Source: Standalone Binary
 Binary Location:     C:\Users\haris\AppData\Local\Forgum\forgum.exe
-Version:             0.0.15-beta
+Version:             0.0.16-beta
 ```
 > **Note:** The **binary location** (e.g. `%LOCALAPPDATA%\Forgum\forgum.exe` for standalone installs, or a package-manager shim such as `~/scoop/shims/forgum.exe`) is entirely separate from the **configuration root** (`%USERPROFILE%\.config\forgum` on Windows, `~/.config/forgum` on Linux/macOS) — removing or reinstalling the binary never touches your config, data, logs, or runtime state.
 

@@ -1,5 +1,5 @@
 Name:           forgum
-Version:        0.0.15
+Version:        0.0.16
 Release:        1%{?dist}
 Summary:        Cross-platform ANSI animation mascot and shell integration engine
 
@@ -19,6 +19,8 @@ install -m 755 forgum %{buildroot}%{_bindir}/forgum
 %{_bindir}/forgum
 
 %changelog
+* Sat Dec 12 2026 harish2222 <harish2222@users.noreply.github.com> - 0.0.16-1
+- Release 0.0.16 beta: round-4 security hardening (installer containment and fail-closed checksum verification, fail-closed IPC peer verification with bounded Windows reads, pack metadata sanitization, daemon cleanup traversal guard, clamped IPC speed, TUI editor allowlist/config-path confinement, hook-generator escaping), zero-frame startup race fix scoped by process_shares_terminal, serde_json 1.0.157 security bump and chrono replaced by jiff
 * Sat Oct 31 2026 harish2222 <harish2222@users.noreply.github.com> - 0.0.15-1
 - Release 0.0.15 beta: High-precision nanosecond/millisecond pixel animation engine, Xiaolin Wu subpixel rasterization, zero forced glyph scenery, complete Rust dependency ecosystem upgrade (rand 0.10, sysinfo 0.40, ratatui 0.30, crossterm 0.29, windows-sys 0.61, thiserror 2, criterion 0.8), and comprehensive adversarial security hardening
 * Wed Oct 21 2026 harish2222 <harish2222@users.noreply.github.com> - 0.0.14-1

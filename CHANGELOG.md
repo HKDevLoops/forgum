@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+---
+
+## [0.0.16-beta] - 2026-12-12
+
 ### Added
 - Contact-locked quadruped walk articulation: `contact_leg_pose` helper in `crates/engine/src/kinematics.rs` with per-limb `relative_x`, `velocity_x`, `subcell_x`, `coverage`; render path in `effects.rs` shades each leg glyph from its own subcell offset (no shared body offset).
 - Hermes `.planning/graphs` rebuild: 5,619 nodes / 10,430 edges / 296 communities (gsd-graphify, 2026-12-06). Task board `forgum` (kanban) + `docs/HERMES_KANBAN.md` (NVIDIA-NIM-only routing, Artificial Analysis model tiers).

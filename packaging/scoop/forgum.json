@@ -1,16 +1,16 @@
 {
-    "version": "0.0.15-beta",
+    "version": "0.0.16-beta",
     "description": "Cross-platform ANSI animation mascot and shell integration engine",
     "homepage": "https://github.com/HKDevLoops/Forgum",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/HKDevLoops/Forgum/releases/download/v0.0.15-beta/forgum-0.0.15-beta-windows-x64.zip",
+            "url": "https://github.com/HKDevLoops/Forgum/releases/download/v0.0.16-beta/forgum-0.0.16-beta-windows-x64.zip",
             "hash": "sha256:PLACEHOLDER_HASH_X64",
             "bin": "forgum.exe"
         },
         "arm64": {
-            "url": "https://github.com/HKDevLoops/Forgum/releases/download/v0.0.15-beta/forgum-0.0.15-beta-windows-arm64.zip",
+            "url": "https://github.com/HKDevLoops/Forgum/releases/download/v0.0.16-beta/forgum-0.0.16-beta-windows-arm64.zip",
             "hash": "sha256:PLACEHOLDER_HASH_ARM64",
             "bin": "forgum.exe"
         }

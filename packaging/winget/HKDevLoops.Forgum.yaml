@@ -1,23 +1,23 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.6.0.schema.json
 PackageIdentifier: HKDevLoops.Forgum
-PackageVersion: 0.0.15-beta
+PackageVersion: 0.0.16-beta
 DefaultLocale: en-US
 ManifestType: version
 ManifestVersion: 1.6.0
 ---
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
 PackageIdentifier: HKDevLoops.Forgum
-PackageVersion: 0.0.15-beta
+PackageVersion: 0.0.16-beta
 Platform:
   - Windows.Desktop
 MinimumOSVersion: 10.0.17763.0
 InstallerType: zip
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/HKDevLoops/Forgum/releases/download/v0.0.15-beta/forgum-0.0.15-beta-windows-x64.zip
+    InstallerUrl: https://github.com/HKDevLoops/Forgum/releases/download/v0.0.16-beta/forgum-0.0.16-beta-windows-x64.zip
     InstallerSha256: PLACEHOLDER_HASH_X64
   - Architecture: arm64
-    InstallerUrl: https://github.com/HKDevLoops/Forgum/releases/download/v0.0.15-beta/forgum-0.0.15-beta-windows-arm64.zip
+    InstallerUrl: https://github.com/HKDevLoops/Forgum/releases/download/v0.0.16-beta/forgum-0.0.16-beta-windows-arm64.zip
     InstallerSha256: PLACEHOLDER_HASH_ARM64
 Commands:
   - forgum
@@ -26,7 +26,7 @@ ManifestVersion: 1.6.0
 ---
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 PackageIdentifier: HKDevLoops.Forgum
-PackageVersion: 0.0.15-beta
+PackageVersion: 0.0.16-beta
 PackageLocale: en-US
 Publisher: HKDevLoops
 PublisherUrl: https://github.com/HKDevLoops
