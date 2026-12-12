@@ -3293,23 +3293,37 @@ export extern "forgum" [
             let block = format!(
                 "# >>> forgum >>>\n# Completions canonically stored in ~/.config/forgum/completions/\n{comp_cmd}\n{hook_cmd}\n# <<< forgum <<<\n"
             );
-            let existing = std::fs::read_to_string(&rc_path).unwrap_or_default();
-            let updated = forgum_platform::shell::update_delimited_block(
-                &existing,
-                "# >>> forgum >>>",
-                "# <<< forgum <<<",
-                &block,
-            );
-            match std::fs::write(&rc_path, updated) {
-                Ok(_) => {
-                    shell_info.is_hook_installed = true;
-                    self.installer_log
-                        .push(format!("✓ Injected hook block into: {}", rc_path.display()));
+            // W-3: never overwrite a profile we cannot decode (e.g. a
+            // UTF-16LE PowerShell profile).
+            let existing = match std::fs::read_to_string(&rc_path) {
+                Ok(s) => Some(s),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+                Err(_) => {
+                    self.installer_log.push(format!(
+                        "✗ Skipped hook injection into {}: unreadable or not UTF-8",
+                        rc_path.display()
+                    ));
+                    None
                 }
-                Err(e) => {
-                    self.installer_log
-                        .push(format!("✗ Hook injection error: {e}"));
-                    success = false;
+            };
+            if let Some(existing) = existing {
+                let updated = forgum_platform::shell::update_delimited_block(
+                    &existing,
+                    "# >>> forgum >>>",
+                    "# <<< forgum <<<",
+                    &block,
+                );
+                match std::fs::write(&rc_path, updated) {
+                    Ok(_) => {
+                        shell_info.is_hook_installed = true;
+                        self.installer_log
+                            .push(format!("✓ Injected hook block into: {}", rc_path.display()));
+                    }
+                    Err(e) => {
+                        self.installer_log
+                            .push(format!("✗ Hook injection error: {e}"));
+                        success = false;
+                    }
                 }
             }
         }
@@ -7715,7 +7729,12 @@ export extern "forgum" [
                     .split(',')
                     .filter_map(|s| {
                         let hex = s.trim().trim_start_matches('#');
-                        if hex.len() == 6 {
+                        // Byte-indexed slices below: reject non-ASCII/non-hex
+                        // first so a multi-byte char cannot panic (W-1).
+                        if hex.len() == 6
+                            && hex.is_ascii()
+                            && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                        {
                             let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
                             let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
                             let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
@@ -7847,7 +7866,11 @@ export extern "forgum" [
                                 .split(',')
                                 .filter_map(|hex| {
                                     let h = hex.trim().trim_start_matches('#');
-                                    if h.len() == 6 {
+                                    // Byte-indexed slices: ASCII hex only (W-1).
+                                    if h.len() == 6
+                                        && h.is_ascii()
+                                        && h.bytes().all(|b| b.is_ascii_hexdigit())
+                                    {
                                         let r = u8::from_str_radix(&h[0..2], 16).ok()?;
                                         let g = u8::from_str_radix(&h[2..4], 16).ok()?;
                                         let b = u8::from_str_radix(&h[4..6], 16).ok()?;

@@ -302,12 +302,17 @@ pub fn run_tui(
                             // If a path was provided, use it; otherwise resolve the default config path
                             let target_path: PathBuf = match &app.config_path {
                                 Some(p) => {
-                                    if let Some(parent) = p.parent() {
-                                        let _ = fs::create_dir_all(parent);
-                                        parent.join(format!("config.{}", fmt.extension()))
-                                    } else {
+                                    // W-4: a directory means "write config.<ext>
+                                    // INSIDE it" - never write into its parent.
+                                    let dir = if p.is_dir() {
                                         p.clone()
-                                    }
+                                    } else {
+                                        p.parent()
+                                            .map(|x| x.to_path_buf())
+                                            .unwrap_or_else(|| PathBuf::from("."))
+                                    };
+                                    let _ = fs::create_dir_all(&dir);
+                                    dir.join(format!("config.{}", fmt.extension()))
                                 }
                                 None => {
                                     let default_dir = forgum_platform::paths::config_dir()
@@ -320,26 +325,42 @@ pub fn run_tui(
                             // Write new configuration file atomically
                             atomic_write_config(&target_path, &text)?;
 
-                            // Remove conflicting alternate format configs in the directory to satisfy mutual exclusivity
+                            // Remove conflicting alternate format configs in the directory to satisfy mutual exclusivity.
+                            // W-4: only inside a dedicated forgum config directory (explicit dir argument or the
+                            // canonical config root) - never delete well-known config files from an arbitrary parent.
                             if let Some(target_dir) = target_path.parent() {
-                                let canonical_target = target_path.canonicalize().ok();
-                                for candidate in [
-                                    "config.json",
-                                    "forgum.json",
-                                    "config.yaml",
-                                    "config.yml",
-                                    "forgum.yaml",
-                                    "forgum.yml",
-                                    "config.toml",
-                                    "forgum.toml",
-                                ] {
-                                    let old = target_dir.join(candidate);
-                                    let is_same = match (&canonical_target, old.canonicalize()) {
-                                        (Some(c_tgt), Ok(c_old)) => c_tgt == &c_old,
-                                        _ => old.file_name() == target_path.file_name(),
-                                    };
-                                    if !is_same && old.exists() {
-                                        let _ = fs::remove_file(old);
+                                let explicit_dir = app
+                                    .config_path
+                                    .as_ref()
+                                    .map(|p| p.is_dir())
+                                    .unwrap_or(false);
+                                let canonical_dir = target_dir.canonicalize().ok();
+                                let is_config_root = canonical_dir.is_some()
+                                    && forgum_platform::paths::config_dir()
+                                        .ok()
+                                        .and_then(|c| c.canonicalize().ok())
+                                        == canonical_dir;
+                                if explicit_dir || is_config_root {
+                                    let canonical_target = target_path.canonicalize().ok();
+                                    for candidate in [
+                                        "config.json",
+                                        "forgum.json",
+                                        "config.yaml",
+                                        "config.yml",
+                                        "forgum.yaml",
+                                        "forgum.yml",
+                                        "config.toml",
+                                        "forgum.toml",
+                                    ] {
+                                        let old = target_dir.join(candidate);
+                                        let is_same = match (&canonical_target, old.canonicalize())
+                                        {
+                                            (Some(c_tgt), Ok(c_old)) => c_tgt == &c_old,
+                                            _ => old.file_name() == target_path.file_name(),
+                                        };
+                                        if !is_same && old.exists() {
+                                            let _ = fs::remove_file(old);
+                                        }
                                     }
                                 }
                             }
@@ -358,12 +379,16 @@ pub fn run_tui(
 
                             let target_path: PathBuf = match &app.config_path {
                                 Some(p) => {
-                                    if let Some(parent) = p.parent() {
-                                        let _ = fs::create_dir_all(parent);
-                                        parent.join(format!("config.{}", fmt.extension()))
-                                    } else {
+                                    // W-4: directory means write INSIDE it.
+                                    let dir = if p.is_dir() {
                                         p.clone()
-                                    }
+                                    } else {
+                                        p.parent()
+                                            .map(|x| x.to_path_buf())
+                                            .unwrap_or_else(|| PathBuf::from("."))
+                                    };
+                                    let _ = fs::create_dir_all(&dir);
+                                    dir.join(format!("config.{}", fmt.extension()))
                                 }
                                 None => {
                                     let default_dir = forgum_platform::paths::config_dir()
@@ -376,26 +401,41 @@ pub fn run_tui(
                             // Write new configuration file atomically
                             atomic_write_config(&target_path, &text)?;
 
-                            // Remove conflicting alternate format configs in the directory to satisfy mutual exclusivity
+                            // Remove conflicting alternate format configs (mutual exclusivity).
+                            // W-4: only in a dedicated forgum config directory.
                             if let Some(target_dir) = target_path.parent() {
-                                let canonical_target = target_path.canonicalize().ok();
-                                for candidate in [
-                                    "config.json",
-                                    "forgum.json",
-                                    "config.yaml",
-                                    "config.yml",
-                                    "forgum.yaml",
-                                    "forgum.yml",
-                                    "config.toml",
-                                    "forgum.toml",
-                                ] {
-                                    let old = target_dir.join(candidate);
-                                    let is_same = match (&canonical_target, old.canonicalize()) {
-                                        (Some(c_tgt), Ok(c_old)) => c_tgt == &c_old,
-                                        _ => old.file_name() == target_path.file_name(),
-                                    };
-                                    if !is_same && old.exists() {
-                                        let _ = fs::remove_file(old);
+                                let explicit_dir = app
+                                    .config_path
+                                    .as_ref()
+                                    .map(|p| p.is_dir())
+                                    .unwrap_or(false);
+                                let canonical_dir = target_dir.canonicalize().ok();
+                                let is_config_root = canonical_dir.is_some()
+                                    && forgum_platform::paths::config_dir()
+                                        .ok()
+                                        .and_then(|c| c.canonicalize().ok())
+                                        == canonical_dir;
+                                if explicit_dir || is_config_root {
+                                    let canonical_target = target_path.canonicalize().ok();
+                                    for candidate in [
+                                        "config.json",
+                                        "forgum.json",
+                                        "config.yaml",
+                                        "config.yml",
+                                        "forgum.yaml",
+                                        "forgum.yml",
+                                        "config.toml",
+                                        "forgum.toml",
+                                    ] {
+                                        let old = target_dir.join(candidate);
+                                        let is_same = match (&canonical_target, old.canonicalize())
+                                        {
+                                            (Some(c_tgt), Ok(c_old)) => c_tgt == &c_old,
+                                            _ => old.file_name() == target_path.file_name(),
+                                        };
+                                        if !is_same && old.exists() {
+                                            let _ = fs::remove_file(old);
+                                        }
                                     }
                                 }
                             }
@@ -619,26 +659,57 @@ fn detect_terminal_editor(configured: Option<&str>) -> Option<ResolvedEditor> {
             let mut parts = trimmed.split_whitespace();
             if let Some(prog) = parts.next() {
                 if let Some(p) = forgum_platform::find_editor_binary(prog) {
-                    let mut extra_args = Vec::new();
-                    for arg in parts {
-                        // Strict argument sanitization: reject command injection / shell metacharacters
-                        if !arg.contains('\0')
-                            && !arg.contains('\n')
-                            && !arg.contains('\r')
-                            && !arg.contains(';')
-                            && !arg.contains('|')
-                            && !arg.contains('&')
-                            && !arg.contains('`')
-                            && !arg.contains('$')
-                        {
-                            extra_args.push(arg.to_string());
+                    // Allowlist, not blacklist (W-2): a shell/interpreter
+                    // named as the "editor" (powershell -Command ...) would
+                    // execute arbitrary commands on `o`.
+                    let base = Path::new(prog)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(prog)
+                        .to_ascii_lowercase();
+                    let base = base.strip_suffix(".exe").unwrap_or(&base).to_string();
+                    const SAFE_EDITORS: &[&str] = &[
+                        "nvim",
+                        "vim",
+                        "nano",
+                        "emacs",
+                        "micro",
+                        "hx",
+                        "helix",
+                        "code",
+                        "code-insiders",
+                        "codium",
+                        "notepad",
+                        "vi",
+                        "ed",
+                        "subl",
+                        "atom",
+                        "gedit",
+                        "kate",
+                        "xdg-open",
+                    ];
+                    if SAFE_EDITORS.contains(&base.as_str()) {
+                        let mut extra_args = Vec::new();
+                        for arg in parts {
+                            // Strict argument sanitization: reject command injection / shell metacharacters
+                            if !arg.contains('\0')
+                                && !arg.contains('\n')
+                                && !arg.contains('\r')
+                                && !arg.contains(';')
+                                && !arg.contains('|')
+                                && !arg.contains('&')
+                                && !arg.contains('`')
+                                && !arg.contains('$')
+                            {
+                                extra_args.push(arg.to_string());
+                            }
                         }
+                        return Some(ResolvedEditor {
+                            name: prog.to_string(),
+                            binary: p,
+                            extra_args,
+                        });
                     }
-                    return Some(ResolvedEditor {
-                        name: prog.to_string(),
-                        binary: p,
-                        extra_args,
-                    });
                 }
             }
         }
@@ -708,5 +779,25 @@ mod tests {
         assert!(detect_terminal_editor(Some("vim&calc.exe")).is_none());
         assert!(detect_terminal_editor(Some("`id`")).is_none());
         assert!(detect_terminal_editor(Some("$(whoami)")).is_none());
+    }
+
+    #[test]
+    fn test_detect_terminal_editor_rejects_interpreters() {
+        // W-2: allowlist, not blacklist - an interpreter named as the editor
+        // must never be returned (it would execute arbitrary commands).
+        for poisoned in [
+            "powershell -Command calc",
+            "sh -c id",
+            "cmd /c calc",
+            "bash -c id",
+        ] {
+            if let Some(editor) = detect_terminal_editor(Some(poisoned)) {
+                let name = editor.name.to_lowercase();
+                assert!(
+                    !["powershell", "sh", "cmd", "bash"].contains(&name.as_str()),
+                    "interpreter accepted as editor for {poisoned:?}: {name}"
+                );
+            }
+        }
     }
 }

@@ -333,18 +333,33 @@ impl InstallerWizard {
                 let block = format!(
                     "# >>> forgum >>>\n# Completions canonically stored in ~/.config/forgum/completions/\n{comp_cmd}\n{hook_cmd}\n# <<< forgum <<<\n"
                 );
-                let existing = std::fs::read_to_string(&rc_path).unwrap_or_default();
-                let updated = forgum_platform::shell::update_delimited_block(
-                    &existing,
-                    "# >>> forgum >>>",
-                    "# <<< forgum <<<",
-                    &block,
-                );
-                if std::fs::write(&rc_path, updated).is_ok() {
-                    self.install_logs.push(format!(
-                        "✓ Injected profile hook into {}",
-                        rc_path.display()
-                    ));
+                // W-3: never overwrite a profile we cannot decode (e.g. a
+                // UTF-16LE PowerShell profile) - an unreadable file must not
+                // be treated as empty and replaced.
+                let existing = match std::fs::read_to_string(&rc_path) {
+                    Ok(s) => Some(s),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+                    Err(_) => {
+                        self.install_logs.push(format!(
+                            "✗ Skipped profile hook in {}: unreadable or not UTF-8",
+                            rc_path.display()
+                        ));
+                        None
+                    }
+                };
+                if let Some(existing) = existing {
+                    let updated = forgum_platform::shell::update_delimited_block(
+                        &existing,
+                        "# >>> forgum >>>",
+                        "# <<< forgum <<<",
+                        &block,
+                    );
+                    if std::fs::write(&rc_path, updated).is_ok() {
+                        self.install_logs.push(format!(
+                            "✓ Injected profile hook into {}",
+                            rc_path.display()
+                        ));
+                    }
                 }
             }
         }
