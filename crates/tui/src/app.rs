@@ -7045,6 +7045,10 @@ export extern "forgum" [
                     "  "
                 };
                 let val_str = self.field_value(*field, is_sel);
+                // Long labels (e.g. auto_render_on_prompt) exceed the nominal
+                // column width; `{:<width}` never truncates, so the value would
+                // run into the label. Always keep at least one space.
+                let row_label_width = label_width.max(field.label().chars().count() + 1);
 
                 let (cat_name, cat_color) = field.category_badge();
                 let cat_badge = if bp == Breakpoint::Compact {
@@ -7091,13 +7095,14 @@ export extern "forgum" [
                         Span::styled(prefix, Style::default().fg(prefix_color)),
                         Span::styled(cat_badge, Style::default().fg(cat_color)),
                         Span::styled(
-                            format!("{:<width$}", field.label(), width = label_width),
+                            format!("{:<width$}", field.label(), width = row_label_width),
                             label_style,
                         ),
                         Span::styled(val_str, Style::default().fg(val_color)),
                     ]
-                } else if self.h_scroll < label_width {
-                    let formatted_label = format!("{:<width$}", field.label(), width = label_width);
+                } else if self.h_scroll < row_label_width {
+                    let formatted_label =
+                        format!("{:<width$}", field.label(), width = row_label_width);
                     let label_part: String = formatted_label.chars().skip(self.h_scroll).collect();
                     vec![
                         Span::styled(prefix, Style::default().fg(prefix_color)),
@@ -7106,7 +7111,7 @@ export extern "forgum" [
                         Span::styled(val_str, Style::default().fg(val_color)),
                     ]
                 } else {
-                    let skip_val = self.h_scroll - label_width;
+                    let skip_val = self.h_scroll - row_label_width;
                     let scrolled_val: String = val_str.chars().skip(skip_val).collect();
                     let display_val = if scrolled_val.is_empty() {
                         "…".to_string()
