@@ -45,7 +45,7 @@ forgum-tui = { path = "../tui", optional = true }
 crossterm = "0.29"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-toml = "0.8"
+toml = "1"
 thiserror = "2"
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"

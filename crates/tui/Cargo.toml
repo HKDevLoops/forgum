@@ -16,7 +16,7 @@ forgum-platform = { path = "../platform" }
 ratatui = "0.30"
 crossterm = "0.29"
 serde_json = "1"
-toml = "0.8"
+toml = "1"
 anyhow = "1"
 
 [lints]
