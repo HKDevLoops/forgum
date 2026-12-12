@@ -4970,16 +4970,30 @@ export extern "forgum" [
         }
     }
 
-    /// Launch the host system's graphical desktop file manager targeting the config folder.
-    pub fn open_config_directory(&mut self) {
-        let dir = self
-            .config_path
+    /// Resolve the directory holding the active configuration file.
+    pub fn config_directory(&self) -> std::path::PathBuf {
+        self.config_path
             .as_ref()
             .and_then(|p| p.parent().map(|d| d.to_path_buf()))
             .or_else(|| forgum_platform::config_dir().ok())
-            .unwrap_or_else(|| std::path::PathBuf::from("."));
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+    }
 
-        match forgum_platform::open_folder_in_desktop(&dir) {
+    /// Launch the host system's graphical desktop file manager targeting the config folder.
+    pub fn open_config_directory(&mut self) {
+        let dir = self.config_directory();
+        let result = forgum_platform::open_folder_in_desktop(&dir);
+        self.report_directory_open(&dir, result);
+    }
+
+    /// Record the outcome of opening `dir`. Split from the launcher so tests
+    /// never spawn Explorer/Finder/xdg-open.
+    fn report_directory_open(
+        &mut self,
+        dir: &std::path::Path,
+        result: Result<(), forgum_platform::PlatformError>,
+    ) {
+        match result {
             Ok(()) => {
                 self.status_message = format!("📁 Opened config directory: {}", dir.display());
             }
@@ -9877,12 +9891,25 @@ mod tests {
 
     #[test]
     fn open_config_directory_sets_status() {
+        // Never call open_config_directory() here: it launches a real GUI
+        // file manager. Exercise the path resolution and both status paths.
         let mut app = ConfigApp::new(None, None, Some(Tab::Config));
-        app.open_config_directory();
+        let dir = app.config_directory();
+        app.report_directory_open(&dir, Ok(()));
         assert!(
-            app.status_message.starts_with("📁 Opened")
-                || app.status_message.starts_with("⚠ Failed"),
-            "Status message must report directory open status: {}",
+            app.status_message.starts_with("📁 Opened"),
+            "Success must be reported: {}",
+            app.status_message
+        );
+        app.report_directory_open(
+            &dir,
+            Err(forgum_platform::PlatformError::InvalidArgument(
+                "boom".to_string(),
+            )),
+        );
+        assert!(
+            app.status_message.starts_with("⚠ Failed"),
+            "Failure must be reported: {}",
             app.status_message
         );
     }
