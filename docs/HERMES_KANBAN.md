@@ -28,7 +28,7 @@ ask the human with concrete options *before* coding.
 | Profile | Model (artificialanalysis.ai) | Role |
 |---|---|---|
 | `forgum` | `thinkingmachines/inkling-2-small` | Base/template profile; skills + MCP curation lives here. Not dispatched. |
-| `forgum-engine` | `moonshotai/kimi-k3.1-pro` (AA II 47, best open-weights coding) | Rust engine: rendering, animation, DNA/scenery, `crates/engine`, `crates/tui` |
+| engine profile | `moonshotai/kimi-k3.1-pro` (AA II 47, best open-weights coding) | Rust engine: rendering, animation, DNA/scenery, `crates/engine`, `crates/tui` |
 | `forgum-qa` | `thinkingmachines/inkling-2-small` (AA II 31, fast, TB-2.1 81) | Tests, audits, golden render gates, release gates, CWE-150 verification |
 | `forgum-platform` | `stepfun-ai/step-5-preview` (AA II 40, TB4.1 44%) | `crates/platform`, shells, installers, package managers, release engineering |
 | `forgum-design` | `nvidia/nemotron-3.5-super-vl-120b-a12b` (fast vision, cheap) | Visual review: TUI/capture frames, walk-cycle sign-off |
@@ -119,7 +119,7 @@ qdrant, caveman. EGM MCP: not found in catalog/registries — skipped pending na
 
 ## Verification gates (before "done" is claimable)
 
-- `cargo fmt --all -- --check`; `FORGUM_DATA=Z:/Projects/Forgum/data cargo test -p forgum-engine`
+- `cargo fmt --all -- --check`; `FORGUM_DATA=Z:/Projects/Forgum/data cargo test --workspace`
   full suite green (rerun a flaky binary singly before failing it);
   `cargo clippy` clean on touched crates.
 - Host-config leak: unit tests must inject an explicit nonexistent `--config`,
