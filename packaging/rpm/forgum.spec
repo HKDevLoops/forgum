@@ -13,7 +13,10 @@ and lolcat with physical ANSI effects, procedural biomes, and split-shell integr
 
 %install
 mkdir -p %{buildroot}%{_bindir}
-install -m 755 forgum %{buildroot}%{_bindir}/forgum
+# rpm 6 runs %%install inside BUILD/%%{name}-%%{version}-build (%%mkbuilddir),
+# so reference the staged binary in SOURCES explicitly instead of a
+# relative path in the build subdirectory.
+install -m 755 %{_sourcedir}/forgum %{buildroot}%{_bindir}/forgum
 
 %files
 %{_bindir}/forgum
