@@ -278,7 +278,7 @@ pub fn log_dir() -> Result<PathBuf, PlatformError> {
 #[cfg(unix)]
 fn default_config_dir() -> PathBuf {
     if let Some(home) = env_dir_candidate("XDG_CONFIG_HOME") {
-        return PathBuf::from(home).join("forgum");
+        return home.join("forgum");
     }
     if let Some(home) = env_dir_candidate("HOME") {
         return home.join(".config").join("forgum");
@@ -294,10 +294,10 @@ fn default_config_path() -> PathBuf {
 #[cfg(unix)]
 fn default_data_dir() -> PathBuf {
     if let Some(home) = env_dir_candidate("XDG_DATA_HOME") {
-        return PathBuf::from(home).join("forgum");
+        return home.join("forgum");
     }
     if let Some(home) = env_dir_candidate("HOME") {
-        return PathBuf::from(home)
+        return home
             .join(".local")
             .join("share")
             .join("forgum");
@@ -308,12 +308,12 @@ fn default_data_dir() -> PathBuf {
 #[cfg(unix)]
 fn default_runtime_dir() -> PathBuf {
     if let Some(p) = env_dir_candidate("XDG_RUNTIME_DIR") {
-        return PathBuf::from(p).join("forgum");
+        return p.join("forgum");
     }
     #[allow(unsafe_code)]
     let uid = unsafe { libc::getuid() };
     if let Some(tmp) = env_dir_candidate("TMPDIR") {
-        return PathBuf::from(tmp).join(format!("forgum-{}", uid));
+        return tmp.join(format!("forgum-{}", uid));
     }
     PathBuf::from(format!("/tmp/forgum-{}", uid))
 }
@@ -321,10 +321,10 @@ fn default_runtime_dir() -> PathBuf {
 #[cfg(unix)]
 fn default_log_dir() -> PathBuf {
     if let Some(p) = env_dir_candidate("XDG_STATE_HOME") {
-        return PathBuf::from(p).join("forgum");
+        return p.join("forgum");
     }
     if let Some(home) = env_dir_candidate("HOME") {
-        return PathBuf::from(home)
+        return home
             .join(".local")
             .join("state")
             .join("forgum");

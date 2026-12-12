@@ -1552,6 +1552,7 @@ where
 /// re-checks the flag each iteration), so this bound is belt-and-braces —
 /// reaching it means the thread is wedged inside a kernel call, and a
 /// detached-but-exited-on-wake thread is the only fallback.
+#[cfg(any(windows, test))]
 const DEC2026_READER_JOIN_BOUND: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Probe loop on a dedicated reader thread — the Windows path.
@@ -1574,6 +1575,7 @@ const DEC2026_READER_JOIN_BOUND: std::time::Duration = std::time::Duration::from
 /// set stop flag is observed within ~10 ms and no byte is consumed after
 /// it. The `stop` flag is also passed to `read_chunk`; each iteration
 /// re-checks it before waiting or reading.
+#[cfg(any(windows, test))]
 fn run_dec2026_probe_loop_threaded<F>(
     deadline: std::time::Instant,
     mut read_chunk: F,
@@ -1648,6 +1650,7 @@ where
 /// Final threaded-probe decision once the loop can no longer wait:
 /// a framed reply anywhere in the accumulated bytes wins; no bytes at
 /// all is a timeout; anything else is unsupported.
+#[cfg(any(windows, test))]
 fn decision_for_threaded_probe(accumulated: &[u8]) -> Dec2026ProbeResult {
     if let Some(result) = scan_decrqm_2026_response(accumulated) {
         return result;
@@ -1666,6 +1669,7 @@ fn decision_for_threaded_probe(accumulated: &[u8]) -> Dec2026ProbeResult {
 /// Returns `true` iff the join completed; on bound expiry the handle is
 /// dropped (detached), which is only reachable if the thread is wedged
 /// inside a kernel call the wait cannot interrupt.
+#[cfg(any(windows, test))]
 fn stop_dec2026_reader_thread(
     handle: std::thread::JoinHandle<()>,
     stop: &std::sync::atomic::AtomicBool,
@@ -1898,10 +1902,7 @@ fn read_available_within(deadline: std::time::Instant, buf: &mut [u8]) -> Option
     if remaining.is_zero() || !stdin_readable_within(remaining) {
         return None;
     }
-    match std::io::Read::read(&mut std::io::stdin().lock(), buf) {
-        Ok(n) => Some(n),
-        Err(_) => None,
-    }
+    std::io::Read::read(&mut std::io::stdin().lock(), buf).ok()
 }
 
 /// Windows probe read chunk: wait for pending console input with
